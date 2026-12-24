@@ -450,6 +450,128 @@ fn a_server_receive_stops_before_anything_changes_when_no_storage_holds_the_mani
     assert!(receiver.asset_hashes.contains(&owned.manifest));
 }
 
+fn owner_heads(store: &PersistentStore) -> Vec<AssetOwnerLocator> {
+    store.list_asset_owner_heads(None).expect("list owner heads").value.into_iter().map(|head| head.owner).collect()
+}
+
+/// Only the importing device holds the owner head, so what another device does to the character
+/// must not leave it a head that its backup refuses.
+#[test]
+fn a_server_receive_keeps_the_owner_head_only_while_the_character_lists_its_assets() {
+    for (case, archived_before, kept) in [
+        ("deleted", false, false),
+        ("deleted", true, false),
+        ("assets changed", false, false),
+        ("renamed", false, true),
+        ("archived and restored", false, true),
+        ("restored and renamed", true, true),
+        ("restored with other assets", true, false),
+        ("renamed and archived again", true, true),
+        ("archived again with other assets", true, false),
+    ] {
+        let mut f = Server::new();
+        add_owned_character(&mut f.a);
+        f.publish_a();
+        f.receive_b().expect("receive the character");
+        if archived_before {
+            archive(&mut f.a);
+            f.publish_a();
+            f.receive_b().expect("receive the archive");
+        }
+        let save = |store: &mut PersistentStore, field: &str, value: Value| {
+            crate::server_sync::lww_tests::save(store, &["character", CHARACTER, field], value);
+        };
+        match case {
+            "deleted" => {
+                let revision = f.b.revision().expect("read revision");
+                f.b.commit(&WorkingSetCommit {
+                    delete_character_ids: Some(vec![CHARACTER.into()]),
+                    ..empty_working_set_commit(revision)
+                })
+                .expect("delete the character on B");
+            }
+            "archived and restored" => {
+                archive(&mut f.b);
+                drain_publications(&f.cb, &mut f.b, &[]).expect("publish the archive from B");
+                receive_available(&f.ca, &mut f.a, &[]).expect("receive the archive on A");
+                assert_eq!(owner_heads(&f.a).len(), 1, "the archive keeps the head");
+                assert_clean(&mut f.a, "A");
+                restore(&mut f.b);
+            }
+            _ => {
+                if archived_before {
+                    restore(&mut f.b);
+                }
+                if case.contains("renamed") {
+                    save(&mut f.b, "name", json!("Renamed on B"));
+                } else {
+                    save(&mut f.b, "additionalAssets", json!([["renamed", ASSET_KEY, "png"]]));
+                }
+                if case.contains("archived again") {
+                    archive(&mut f.b);
+                }
+            }
+        }
+        drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
+        receive_available(&f.ca, &mut f.a, &[]).expect("receive on A");
+        if case.contains("archived again") {
+            // A restores the archive it made itself, and what B changed follows.
+            restore(&mut f.a);
+            assert_clean(&mut f.a, "A");
+            drain_publications(&f.ca, &mut f.a, &[]).expect("publish the restore from A");
+            receive_available(&f.ca, &mut f.a, &[]).expect("receive what B changed");
+        }
+        assert_eq!(owner_heads(&f.a).len(), usize::from(kept), "{case}, archived before: {archived_before}");
+        assert_clean(&mut f.a, "A");
+        assert_clean(&mut f.b, "B");
+    }
+}
+
+/// An earlier build kept the head when another device changed the assets, and could archive the
+/// character with it. Restoring the character is the first time its assets can be compared.
+#[test]
+fn restoring_a_character_releases_the_owner_head_an_earlier_build_left_it() {
+    for (restored_by_b, manifest_here) in [(false, true), (true, true), (false, false)] {
+        let mut f = Server::new();
+        let owned = add_owned_character(&mut f.a);
+        f.publish_a();
+        f.receive_b().expect("receive the character");
+        crate::server_sync::lww_tests::save(
+            &mut f.b, &["character", CHARACTER, "additionalAssets"], json!([["renamed", ASSET_KEY, "png"]]),
+        );
+        drain_publications(&f.cb, &mut f.b, &[]).expect("publish the edit from B");
+        receive_available(&f.ca, &mut f.a, &[]).expect("receive the edit on A");
+        let generation = active_generation(&f.a.connection).expect("read active generation");
+        f.a.connection
+            .execute(
+                "INSERT INTO asset_owner_heads VALUES(?1,'character-additional-assets',?2,1,?3,1)",
+                params![generation, CHARACTER, owned.manifest],
+            )
+            .expect("leave the head an earlier build left");
+        archive(&mut f.a);
+        f.publish_a();
+        assert_eq!(owner_heads(&f.a).len(), 1, "the archive keeps the head");
+        let case = format!("restored by B: {restored_by_b}, manifest here: {manifest_here}");
+        if restored_by_b {
+            f.receive_b().expect("receive the archive on B");
+            restore(&mut f.b);
+            drain_publications(&f.cb, &mut f.b, &[]).expect("publish the restore from B");
+            receive_available(&f.ca, &mut f.a, &[]).expect("receive the restore on A");
+        } else {
+            let away = (!manifest_here).then(|| take_local_body(&f.a, &owned.manifest));
+            restore(&mut f.a);
+            if let Some(manifest) = away {
+                assert_eq!(owner_heads(&f.a).len(), 1, "a missing manifest proves nothing");
+                PayloadCas::new(f.a.repository_root()).unwrap().prepare_bytes(&manifest).expect("bring the manifest back");
+                f.a.release_stale_owner_heads().expect("check the heads as the next open does");
+            }
+        }
+        assert_eq!(character(&f.a).expect("the character is restored")["additionalAssets"][0][0], "renamed", "{case}");
+        assert_eq!(owner_heads(&f.a).len(), 0, "{case}");
+        assert_clean(&mut f.a, "A");
+    }
+}
+
 #[test]
 fn cancelling_a_server_receive_while_it_fetches_the_archive_changes_nothing() {
     use std::sync::Mutex;

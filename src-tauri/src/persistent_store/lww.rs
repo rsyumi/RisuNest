@@ -915,7 +915,7 @@ pub(super) fn project_replacement_units(
             if p[0] == "order" && p[1] == "conversations" {
                 let saved: Option<String> = changes.db.query_row("SELECT value FROM detail_changes WHERE id=?1", [&p[2]], |row| row.get(0)).optional()?;
                 if let Some(saved) = saved {
-                    commit::put_character_detail(tx, generation, &serde_json::from_str(&saved)?)?;
+                    put_patched_detail(tx, generation, &p[2], &saved)?;
                     changes.db.execute("DELETE FROM detail_changes WHERE id=?1", [&p[2]])?;
                 }
             }
@@ -923,12 +923,17 @@ pub(super) fn project_replacement_units(
         }
         Ok(())
     })?;
-    let mut details = changes.db.prepare("SELECT value FROM detail_changes ORDER BY id")?;
+    let mut details = changes.db.prepare("SELECT id,value FROM detail_changes ORDER BY id")?;
     let mut rows = details.query([])?;
     while let Some(row) = rows.next()? {
-        commit::put_character_detail(tx, generation, &serde_json::from_str(&row.get::<_,String>(0)?)?)?;
+        put_patched_detail(tx, generation, &row.get::<_,String>(0)?, &row.get::<_,String>(1)?)?;
     }
     Ok(())
+}
+fn put_patched_detail(tx: &Transaction<'_>, generation: &str, id: &str, detail: &str) -> StoreResult<()> {
+    let owners = super::stale_owner_heads::AffectedOwners::of_character(tx, generation, id)?;
+    commit::put_character_detail(tx, generation, &serde_json::from_str(detail)?)?;
+    owners.release_changed(tx, generation)
 }
 /// An owner deletion removes its child units directly, without a tombstone for each child.
 fn mark_removed_units(db: &Connection, condition: &str, parameters: impl rusqlite::Params) -> StoreResult<()> {

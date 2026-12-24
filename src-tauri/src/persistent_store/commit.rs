@@ -351,10 +351,10 @@ const OWNER_ROOT_FIELDS: [&str; 2] = ["modules", "personas"];
 
 /// The root owners that owner units name: for each owner field, the identities they name, or
 /// `None` when a unit names the whole field.
-type OwnerScope = HashMap<&'static str, Option<BTreeSet<String>>>;
+pub(super) type OwnerScope = HashMap<&'static str, Option<BTreeSet<String>>>;
 
 /// The owner field, identity and record field an owner unit names.
-fn owner_unit(parts: &[String]) -> Option<(&'static str, Option<&String>, Option<&String>)> {
+pub(super) fn owner_unit(parts: &[String]) -> Option<(&'static str, Option<&String>, Option<&String>)> {
     let collection = |name: &str| if name == "modules" { "modules" } else { "personas" };
     match parts {
         [kind, field] if kind == "root" && matches!(field.as_str(), "modules" | "personas") => Some((collection(field.as_str()), None, None)),
@@ -362,6 +362,18 @@ fn owner_unit(parts: &[String]) -> Option<(&'static str, Option<&String>, Option
         [kind, id, field] if kind == "persona" && field == "embeddedModule" => Some(("personas", Some(id), Some(field))),
         [kind, scope, id] if kind == "exists" && matches!(scope.as_str(), "modules" | "persona") => Some((collection(scope.as_str()), Some(id), None)),
         _ => None,
+    }
+}
+
+/// Adds the record of a root owner to `scope`.
+pub(super) fn name_owner(scope: &mut OwnerScope, owner: &AssetOwnerLocator) {
+    let (field, id) = match owner {
+        AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
+        AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
+        AssetOwnerLocator::CharacterAdditionalAssets { .. } => return,
+    };
+    if let Some(ids) = scope.entry(field).or_insert_with(|| Some(BTreeSet::new())) {
+        ids.insert(id.clone());
     }
 }
 
@@ -377,7 +389,7 @@ fn owner_in_scope(scope: &OwnerScope, owner: &AssetOwnerLocator) -> bool {
 
 /// The stored records of the owner fields `scope` names, as a partial root. A field kept as
 /// members has only the named records read.
-fn stored_owner_records(connection: &Connection, generation: &str, scope: &OwnerScope) -> StoreResult<Value> {
+pub(super) fn stored_owner_records(connection: &Connection, generation: &str, scope: &OwnerScope) -> StoreResult<Value> {
     let mut root = Map::new();
     if root_store::read_header(connection, generation)?.is_none() {
         return Ok(Value::Object(root));
@@ -460,14 +472,7 @@ fn owner_validation_commit<'a>(
         }
         if !named.is_empty() {
             for head in input.asset_owner_heads.iter().flatten() {
-                let (field, id) = match &head.owner {
-                    AssetOwnerLocator::RootModuleAssets { module_id } => ("modules", module_id),
-                    AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id, .. } => ("personas", persona_id),
-                    AssetOwnerLocator::CharacterAdditionalAssets { .. } => continue,
-                };
-                if let Some(ids) = named.entry(field).or_insert_with(|| Some(BTreeSet::new())) {
-                    ids.insert(id.clone());
-                }
+                name_owner(&mut named, &head.owner);
             }
             let previous = stored_owner_records(connection, generation, &named)?;
             projected.to_mut().root = Some(previous.clone());
@@ -1614,7 +1619,7 @@ pub(super) fn staged_owner_entries<'a>(
 }
 
 #[derive(PartialEq)]
-enum ReplacementOwnerTuple {
+pub(super) enum ReplacementOwnerTuple {
     Absent,
     Present(Vec<Value>),
 }
@@ -1675,7 +1680,7 @@ fn selected_replacement_owner_heads(
         .collect()
 }
 
-fn replacement_owner_tuple(
+pub(super) fn replacement_owner_tuple(
     connection: &Connection,
     generation: &str,
     root: &Value,

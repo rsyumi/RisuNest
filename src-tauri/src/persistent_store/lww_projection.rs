@@ -4,6 +4,7 @@ use serde_json::{json, Map};
 use super::super::stored_json::{self, Depth, Document, Object, Raw};
 use super::super::query::{self, character_owner, conversation_owner, preset_owner};
 use super::super::record_fields::{self, RecordFamily, RecordOwner};
+use super::super::stale_owner_heads::AffectedOwners;
 use super::super::value_parts;
 use super::super::root_store::{self, MemberEdit, RootFieldKind, RootFieldValue};
 use std::collections::HashSet;
@@ -1852,15 +1853,22 @@ pub(in crate::persistent_store) fn apply(
     if key.components()[0] == "plugin-local" {
         apply_received(tx, generation, key, value).map(|_| ())
     } else {
-        apply_value(tx, generation, key, value, false)
+        apply_remote(tx, generation, key, value)
     }
+}
+
+/// Applies a value this device did not commit, which brings no owner head for the assets it changes.
+fn apply_remote(tx: &Transaction<'_>, generation: &str, key: &UnitKey, value: &UnitValue) -> StoreResult<()> {
+    let owners = AffectedOwners::of_unit(tx, generation, key)?;
+    apply_value(tx, generation, key, value, false)?;
+    owners.release_changed(tx, generation)
 }
 
 pub(in crate::persistent_store) fn apply_received(
     tx: &Transaction<'_>, generation: &str, key: &UnitKey, value: &UnitValue,
 ) -> StoreResult<bool> {
     let changed = plugin_storage_changed(tx, generation, key, value)?;
-    apply_value(tx, generation, key, value, false)?;
+    apply_remote(tx, generation, key, value)?;
     let p = key.components();
     if changed && p[0] == "plugin-local" {
         plugin_values::advance_remote_sequence(tx, &p[1], &p[2], &p[3])?;

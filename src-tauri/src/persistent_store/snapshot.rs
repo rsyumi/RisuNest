@@ -162,6 +162,7 @@ impl Drop for RevisionReadLease {
 }
 
 fn prepare_restore_candidate(
+    repository_root: &Path,
     persistent_dir: &Path,
     target: &Path,
     probe: &dyn CancellationProbe,
@@ -188,6 +189,9 @@ fn prepare_restore_candidate(
         let reader = open_generation_reader(&candidate, &generation)?;
         super::portable_validation::validate_records(reader.source(), probe)?;
         drop(reader);
+        let transaction = connection.transaction()?;
+        super::stale_owner_heads::release_stale(&transaction, repository_root, &generation)?;
+        transaction.commit()?;
         let integrity: String = interrupt_on_cancel(&connection, probe, || {
             Ok(connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?)
         })?;
@@ -2008,7 +2012,7 @@ impl super::PersistentStore {
         let scratch = archive.scratch()?;
         archive.restore_observed(id,&scratch.path,probe)?;
         validate_restore_database(&scratch.path,probe)?;
-        let candidate = prepare_restore_candidate(&self.snapshots_dir,&scratch.path,probe)?;
+        let candidate = prepare_restore_candidate(&self.repository_root,&self.snapshots_dir,&scratch.path,probe)?;
         let outcome = (|| {
             observe(SnapshotRestoreStep::Staging)?;
             let source = crate::sqlite_open::open(&candidate)?;
@@ -2109,6 +2113,8 @@ impl super::PersistentStore {
         let tx = self.connection.transaction()?;
         tx.execute("UPDATE snapshot_restore_stages SET state='committed',revision=?2 WHERE stage_id=?1",rusqlite::params![stage_id,result.revision])?;
         super::lww::clear_replacement_source(&tx,stage_id,None)?;
+        // The files of the restored library arrive after this, and its owner manifests with them.
+        super::stale_owner_heads::check_all_at_next_open(&tx)?;
         tx.commit()?;
         Ok(result)
     }

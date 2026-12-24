@@ -119,6 +119,90 @@ fn root_owner_heads_follow_only_the_owners_an_edit_names() {
     assert!(heads(&store).is_empty());
 }
 
+/// A head describes the assets its owner listed when it was stored. A received unit that removes
+/// the owner or changes its list releases that head, and every other unit keeps it.
+#[test]
+fn received_units_release_only_the_heads_of_owners_whose_assets_they_change() {
+    use super::tests::{change, receive};
+    use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
+    const CHARACTER: &str = "character-additional-assets";
+    const MODULE: &str = "root-module-assets";
+    const PERSONA: &str = "persona-embedded-module-assets";
+    let listed = json!([["synthetic", "assets/imported", "bin"]]);
+    let other = json!([["renamed", "assets/imported", "bin"]]);
+    let module = |id: &str, name: &str, assets: &Value| json!({"id": id, "name": name, "assets": assets});
+    let id = "synthetic-character";
+    let cases: Vec<(&str, Vec<&str>, Option<Value>, Vec<&str>)> = vec![
+        ("character deleted", vec!["exists", "character", id], None, vec![PERSONA, MODULE]),
+        ("character assets changed", vec!["character", id, "additionalAssets"], Some(other.clone()), vec![PERSONA, MODULE]),
+        ("character assets removed", vec!["character", id, "additionalAssets"], None, vec![PERSONA, MODULE]),
+        ("character assets rewritten", vec!["character", id, "additionalAssets"], Some(listed.clone()), vec![CHARACTER, PERSONA, MODULE]),
+        ("character renamed", vec!["character", id, "name"], Some(json!("Renamed")), vec![CHARACTER, PERSONA, MODULE]),
+        ("module deleted", vec!["exists", "modules", "old-module"], None, vec![CHARACTER, PERSONA]),
+        ("module record deleted", vec!["record", "modules", "old-module"], None, vec![CHARACTER, PERSONA]),
+        ("module assets changed", vec!["record", "modules", "old-module"], Some(module("old-module", "Old", &other)), vec![CHARACTER, PERSONA]),
+        ("module renamed", vec!["record", "modules", "old-module"], Some(module("old-module", "Renamed", &listed)), vec![CHARACTER, PERSONA, MODULE]),
+        ("persona deleted", vec!["exists", "persona", "old-persona"], None, vec![CHARACTER, MODULE]),
+        ("embedded module removed", vec!["persona", "old-persona", "embeddedModule"], None, vec![CHARACTER, MODULE]),
+        ("embedded module replaced", vec!["persona", "old-persona", "embeddedModule"], Some(module("other", "Embedded", &listed)), vec![CHARACTER, MODULE]),
+        ("embedded module assets changed", vec!["persona", "old-persona", "embeddedModule"], Some(module("embedded", "Embedded", &other)), vec![CHARACTER, MODULE]),
+        ("embedded module renamed", vec!["persona", "old-persona", "embeddedModule"], Some(module("embedded", "Renamed", &listed)), vec![CHARACTER, PERSONA, MODULE]),
+    ];
+    for (case, parts, value, kept) in cases {
+        let (_directory, mut store) = fixture();
+        let head = |owner| AssetOwnerHead::present(owner, "ab".repeat(32), 1);
+        store.commit(&WorkingSetCommit {
+            expected_revision: 1,
+            unit_mutations: Some(vec![
+                set(&["character", id, "additionalAssets"], listed.clone()),
+                set(&["record", "modules", "old-module"], module("old-module", "Old", &listed)),
+                set(&["persona", "old-persona", "embeddedModule"], module("embedded", "Embedded", &listed)),
+            ]),
+            asset_owner_heads: Some(vec![
+                head(AssetOwnerLocator::CharacterAdditionalAssets { character_id: id.into() }),
+                head(AssetOwnerLocator::RootModuleAssets { module_id: "old-module".into() }),
+                head(AssetOwnerLocator::PersonaEmbeddedModuleAssets { persona_id: "old-persona".into(), module_id: "embedded".into() }),
+            ]),
+            ..Default::default()
+        }).unwrap();
+        let mut received = change(&parts, 9_999_999_999_999, json!(null));
+        received.value = value.map_or(UnitValue::Deleted, |value| inline(&value).unwrap());
+        let applied = receive(&mut store, "synthetic-receive", vec![received.clone()], Vec::new());
+        assert_eq!(applied.affected_keys, [received.key], "{case}");
+        let generation = active_generation(&store.connection).unwrap();
+        let heads: Vec<String> = store.connection
+            .prepare("SELECT owner_kind FROM asset_owner_heads WHERE generation=?1 ORDER BY owner_kind").unwrap()
+            .query_map([&generation], |row| row.get(0)).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        assert_eq!(heads, kept, "{case}");
+    }
+}
+
+/// The units a restored backup carries are written over its characters, so a head the backup
+/// holds goes when they change the assets it describes.
+#[test]
+fn restored_units_release_the_restored_head_of_a_character_whose_assets_they_change() {
+    use crate::persistent_store::{AssetOwnerHead, AssetOwnerLocator};
+    let listed = json!([["synthetic", "assets/imported", "bin"]]);
+    for (field, value, kept) in [
+        ("additionalAssets", json!([["renamed", "assets/imported", "bin"]]), 0),
+        ("name", json!("Renamed"), 1),
+    ] {
+        let (_directory, mut store) = fixture();
+        let stage = store.replace_begin().unwrap().staging_id;
+        store.replace_put_root(&stage, &json!({"language":"en"})).unwrap();
+        store.replace_put_character_detail(&stage, &json!({"type":"character","chaId":"restored","name":"Restored","additionalAssets":listed}), 0).unwrap();
+        store.replace_put_asset_owner_heads(&stage, &[AssetOwnerHead::present(
+            AssetOwnerLocator::CharacterAdditionalAssets { character_id: "restored".into() }, "ab".repeat(32), 1,
+        )]).unwrap();
+        let units = BTreeMap::from([(UnitKey::new(&["character", "restored", field]).unwrap(), inline(&value).unwrap())]);
+        let header = Header { binding_authority: 0.into(), request_id: "synthetic-restore".into() };
+        store.lww_commit_replacement_units(&header, &stage, Some(&units)).unwrap();
+        assert_eq!(store.read_character("restored", None).unwrap().unwrap().value[field], value);
+        assert_eq!(store.list_asset_owner_heads(None).unwrap().value.len(), kept, "{field}");
+    }
+}
+
 /// A root mutation checks for retired identities only in the collections it sets.
 #[test]
 fn root_mutations_check_retired_identities_only_in_the_collections_they_set() {
