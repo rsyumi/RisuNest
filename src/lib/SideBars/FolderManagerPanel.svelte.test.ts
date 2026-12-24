@@ -65,6 +65,22 @@ it('offers the folder glyph an icon colour of its own and saves it as the folder
     expect(DBState.db.characterOrder[0]).toMatchObject({ iconType: 'glyph', textColor: '#111111', colorStops: ['#101010'] })
 })
 
+it('previews the chosen glyph and saves it', async () => {
+    const stored: folder = { name: '판타지', data: [], color: 'blue', id: 'f1', icon: 'later-icon' }
+    DBState.db.characterOrder = [stored]
+    openFolderManager('f1', { top: 0, right: 0 })
+    instance = mount(FolderManagerPanel, { target: document.body })
+    await tick()
+    const pressed = () => [...document.querySelectorAll<HTMLElement>('[data-folder-glyph][aria-pressed="true"]')].map(button => button.dataset.folderGlyph)
+    expect(pressed()).toEqual([])
+    document.querySelector<HTMLButtonElement>('[data-folder-glyph="star"]')!.click()
+    flushSync()
+    expect(pressed()).toEqual(['star'])
+
+    await saveFolderManager()
+    expect(DBState.db.characterOrder[0]).toMatchObject({ icon: 'star', iconType: 'glyph' })
+})
+
 it('closes when its folder leaves the order while it is open', async () => {
     DBState.db.characterOrder = [{ name: '판타지', data: ['a'], color: 'blue', id: 'f1' }]
     openFolderManager('f1', { top: 0, right: 0 })

@@ -15,6 +15,7 @@
         chosenTextContrast,
         folderColorAngles,
         folderFillImage,
+        folderGlyphs,
         folderPresetBaseHex,
         folderPresetColors,
         folderTextStyle,
@@ -35,6 +36,7 @@
         themeColors,
     } from 'src/ts/gui/folderManager.svelte'
     import FolderIconFace from './FolderIconFace.svelte'
+    import { folderGlyphIcons } from './folderGlyphIcons'
     import SidebarAvatar from './SidebarAvatar.svelte'
 
     type Picker = 'solid' | 'start' | 'end' | 'text'
@@ -281,6 +283,21 @@
                             {#if draft.imgFile}
                                 <button type="button" class="button" onclick={() => { draft.imgFile = null }}>{text.removeImage}</button>
                             {/if}
+                        </div>
+                    {:else}
+                        <div class="grid grid-cols-8 gap-1" role="group" aria-label={text.iconGlyph}>
+                            {#each folderGlyphs as glyph (glyph)}
+                                {@const Glyph = folderGlyphIcons[glyph]}
+                                <button
+                                    type="button"
+                                    class="flex h-9 items-center justify-center rounded-md text-textcolor transition-colors hover:bg-selected"
+                                    class:bg-selected={draft.icon === glyph}
+                                    aria-label={text.glyphNames[glyph]}
+                                    aria-pressed={draft.icon === glyph}
+                                    data-folder-glyph={glyph}
+                                    onclick={() => { draft.icon = glyph }}
+                                ><Glyph size={18} /></button>
+                            {/each}
                         </div>
                     {/if}
                 </div>

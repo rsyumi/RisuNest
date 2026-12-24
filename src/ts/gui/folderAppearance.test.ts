@@ -51,7 +51,7 @@ describe('colour helpers', () => {
 
 describe('stored folder appearance', () => {
     it('falls back like older builds for missing or invalid fields', () => {
-        expect(resolveFolderAppearance(stored())).toEqual({ iconType: 'text', text: '판타지', preset: 'blue', stops: null, angle: 135, textColor: null })
+        expect(resolveFolderAppearance(stored())).toEqual({ iconType: 'text', text: '판타지', glyph: 'folder', preset: 'blue', stops: null, angle: 135, textColor: null })
         expect(resolveFolderAppearance(stored({ imgFile: 'assets/f.png' })).iconType).toBe('image')
         expect(resolveFolderAppearance(stored({ iconType: 'image' })).iconType).toBe('text')
         expect(resolveFolderAppearance(stored({ imgFile: 'assets/f.png', iconType: 'glyph' })).iconType).toBe('glyph')
@@ -85,6 +85,36 @@ describe('stored folder appearance', () => {
         expect(applyFolderDraft(plain, { ...folderDraftFrom(plain, theme), iconType: 'image', imgFile: 'assets/new.png' })).toEqual({ ...plain, imgFile: 'assets/new.png' })
         const withImage = stored({ imgFile: 'assets/f.png', img: 'blob:f' })
         expect(applyFolderDraft(withImage, { ...folderDraftFrom(withImage, theme), imgFile: null })).toEqual(stored({ imgFile: null as unknown as string, img: '' }))
+    })
+})
+
+describe('named folder glyph', () => {
+    const apply = (folder: folder, change: object = {}) => applyFolderDraft(folder, { ...folderDraftFrom(folder, theme), ...change })
+
+    it('shows the named glyph after the image, and the folder for a name it does not know', () => {
+        expect(resolveFolderAppearance(stored({ icon: 'star' }))).toMatchObject({ iconType: 'glyph', glyph: 'star' })
+        expect(resolveFolderAppearance(stored({ icon: 'star', imgFile: 'assets/f.png' })).iconType).toBe('image')
+        expect(resolveFolderAppearance(stored({ icon: 'star', iconType: 'text' })).iconType).toBe('text')
+        // Removing the image elsewhere leaves the chosen type behind.
+        expect(resolveFolderAppearance(stored({ icon: 'star', iconType: 'image' })).iconType).toBe('glyph')
+        for (const icon of ['later-icon', 'constructor']) {
+            expect(resolveFolderAppearance(stored({ icon }))).toMatchObject({ iconType: 'glyph', glyph: 'folder' })
+        }
+        expect(resolveFolderAppearance(stored({ icon: '' })).iconType).toBe('text')
+    })
+
+    it('saves the name, keeps one it does not know and leaves out the default folder', () => {
+        const plain = stored()
+        expect(apply(plain, { iconType: 'glyph', icon: 'star' })).toEqual({ ...plain, icon: 'star', iconType: 'glyph' })
+        expect(apply(stored({ icon: 'later-icon' }), { name: '새 이름' }).icon).toBe('later-icon')
+        expect(apply(stored({ icon: 'star', iconType: 'glyph' }), { icon: 'folder' })).toEqual({ ...plain, iconType: 'glyph' })
+    })
+
+    it('stores the text and image types so that they win over a kept glyph', () => {
+        const star = stored({ icon: 'star' })
+        expect(resolveFolderAppearance(apply(star, { iconType: 'text' })).iconType).toBe('text')
+        expect(resolveFolderAppearance(apply(star, { iconType: 'image', imgFile: 'assets/f.png' })).iconType).toBe('image')
+        expect(resolveFolderAppearance(apply(star, { iconType: 'image' })).iconType).toBe('glyph')
     })
 })
 
