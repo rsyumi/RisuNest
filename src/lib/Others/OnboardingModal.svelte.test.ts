@@ -3,6 +3,7 @@ import { flushSync, mount, tick, unmount } from 'svelte'
 import { writable } from 'svelte/store'
 import { language } from 'src/lang'
 import { DBState, onboardingModalStore } from 'src/ts/stores.svelte'
+import OnboardingFloatingButton from './OnboardingFloatingButton.svelte'
 import OnboardingModal from './OnboardingModal.svelte'
 
 const mocks = vi.hoisted(() => ({
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} as any })
     const onboardingModalStore = $state({ open: false })
-    return { DBState, onboardingModalStore, selectedCharID: writable(0), alertStore: writable({ type: 'none', msg: '' }) }
+    return { DBState, onboardingModalStore, selectedCharID: writable(0), ReloadGUIPointer: writable(0), alertStore: writable({ type: 'none', msg: '' }) }
 })
 vi.mock('src/ts/chatBindings.svelte', () => ({ captureOnboardingTarget: mocks.capture, finishOnboarding: mocks.finish }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error }))
@@ -285,6 +286,7 @@ it.each([
     ['the HTML has no action', '<p id="page">Hello</p>', true],
     ['the action is unknown', '<p id="page" risu-onboarding-action="next">Hello</p>', true],
     ['the action is hidden', '<p id="page">Hello</p><div style="display: none"><b risu-onboarding-action="done">Done</b></div>', true],
+    ['the action is transparent', '<p id="page">Hello</p><div style="opacity: 0"><b risu-onboarding-action="done">Done</b></div>', true],
     ['the HTML has a way out', '<p id="page" risu-onboarding-action="CLOSE">Hello</p>', false],
 ])('in the custom layout, offers the default buttons when needed: %s', async (_name, html, shown) => {
     open(htmlOnboarding(html, { fullCustomHTML: true }))
@@ -331,4 +333,18 @@ it('previews the HTML with the default variables of the character instead of the
     byId('done').click()
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce())
     expect(mocks.finish).not.toHaveBeenCalled()
+})
+
+it('opens the onboarding from a form in the floating button without submitting it', async () => {
+    const onboarding = { ...htmlSetup, floatingButton: true, floatingButtonHTML: '<form id="start"><button>Start</button></form>' }
+    const char = { chaId: 'character', name: 'Synthetic', chatPage: 0, chats: [{ id: 'chat', message: [] }], onboarding } as any
+    DBState.db = { characters: [char] } as any
+    const onclick = vi.fn()
+    instance = mount(OnboardingFloatingButton, { target: document.body, props: { char, onboarding: onboarding as any, onclick } })
+    await vi.waitFor(() => expect(byId('start')).not.toBeNull())
+    const submit = new Event('submit', { bubbles: true, cancelable: true })
+    byId('start').dispatchEvent(submit)
+    expect(submit.defaultPrevented).toBe(true)
+    byId('start').querySelector('button')!.click()
+    expect(onclick).toHaveBeenCalledOnce()
 })

@@ -149,7 +149,8 @@
 
 <svelte:window onpointerup={endPress} onpointercancel={endPress} />
 
-<div {...rest} bind:this={root} onpointerdown={() => { pressed = true }}>
+<!-- A form in the HTML would load its action page in place of the app. -->
+<div {...rest} bind:this={root} onpointerdown={() => { pressed = true }} onsubmit={(e) => e.preventDefault()}>
     {#if rendered}
         {#key rendered}
             {@html rendered.html}

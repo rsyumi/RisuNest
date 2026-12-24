@@ -92,7 +92,11 @@
     /** Shows the default buttons in the custom layout unless its HTML offers a way out on screen. */
     function updateDefaultActions(){
         const actions = Array.from(htmlContainer?.querySelectorAll<HTMLElement>(`[${onboardingActionAttr}]`) ?? [])
-        showDefaultActions = !actions.some((el) => getAction(el) && (el.checkVisibility?.({ visibilityProperty: true }) ?? true))
+        showDefaultActions = !actions.some((el) => getAction(el) && isShown(el))
+    }
+
+    function isShown(el: HTMLElement): boolean {
+        return el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? el.getClientRects().length > 0
     }
 
     function getAction(el: Element): (() => void) | undefined {
@@ -297,7 +301,6 @@
             onclick={onHTMLClick}
             oninput={onHTMLInput}
             onchange={onHTMLChange}
-            onsubmit={(e) => e.preventDefault()}
         />
     {/if}
 {/snippet}
@@ -319,8 +322,8 @@
 >
 {#if fullCustom}
     <div class="relative flex h-full w-full flex-col">
-        <!-- Contained, so fixed elements in the HTML stay in the safe area and off the default buttons. -->
-        <div class="min-h-0 flex-1 contain-layout">
+        <!-- Contained, so elements in the HTML stay in the safe area and off the default buttons, whatever their size. -->
+        <div class="min-h-0 flex-1 contain-paint">
             <div class="h-full overflow-y-auto">
                 {@render customHTML('w-full min-h-full')}
             </div>
