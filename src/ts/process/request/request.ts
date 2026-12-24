@@ -1010,7 +1010,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
             return {
                 type: 'fail',
                 result: d.content instanceof ReadableStream
-                    ? await readPluginError(d.content, beforePlugin ? arg.abortSignal : undefined) : d.content,
+                    ? await readPluginError(d.content, arg.abortSignal) : d.content,
                 noRetry: d.noRetry === true,
                 model: responseModel
             }

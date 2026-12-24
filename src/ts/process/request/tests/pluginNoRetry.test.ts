@@ -82,12 +82,12 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
 
 import { requestChatData } from '../request'
 
-function request() {
+function request(signal?: AbortSignal) {
     return requestChatData({
         formated: [{ role: 'user', content: 'hello' }],
         bias: {},
         tools: [],
-    }, 'model')
+    }, 'model', signal)
 }
 
 describe('plugin provider failures', () => {
@@ -132,6 +132,22 @@ describe('plugin provider failures', () => {
 
         expect(mocks.provider).toHaveBeenCalledTimes(1)
         expect(res).toMatchObject({ type: 'fail', result: shown })
+    })
+
+    it('stops reading an error that is still streamed when the user cancels', async () => {
+        const abort = new AbortController(), cancel = vi.fn()
+        mocks.provider.mockImplementation(async () => ({
+            success: false,
+            content: new ReadableStream({ start: (control) => control.enqueue('invalid '), cancel }),
+        }))
+        vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+        const res = request(abort.signal)
+        await vi.waitFor(() => expect(mocks.provider).toHaveBeenCalled())
+        abort.abort()
+
+        expect(await res).toEqual({ type: 'fail', result: 'Aborted' })
+        expect(cancel).toHaveBeenCalled()
     })
 
     it('is retried up to requestRetrys when a failed result does not set noRetry', async () => {
