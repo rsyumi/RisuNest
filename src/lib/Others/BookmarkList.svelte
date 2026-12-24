@@ -15,11 +15,13 @@
         getPersistentDataRuntime,
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import {
+        captureChatMessageTargetById,
         queryChatMessageTargetsByIdsWithStatus,
         removeCapturedBookmark,
         renameCapturedBookmark,
         type CapturedChatMessageTarget,
     } from "src/ts/chatMessageUi";
+    import { createSelectedConversationOperations } from "src/ts/selectedConversationOperations";
     import {
         renameBookmarkWithFeedback,
         reportFailedBookmarkOperation,
@@ -45,6 +47,10 @@
             getPersistentDataRuntime().store.acquireRevision(revision),
         acquireCompleteConversation,
     };
+    const selectedConversationOperations = createSelectedConversationOperations({
+        ...chatMessageContext,
+        getCurrentViewportSource: () => null,
+    });
 
     let bookmarkedMessages = $state<any[]>([]);
     let bookmarkQueryGeneration = 0;
@@ -91,6 +97,7 @@
 
     let expandedBookmarks = $state(new Set<string>());
     let expandAll = $state(false);
+    let editedBookmarks = $state<string[]>([]);
 
     onMount(() => {
         const handleKeydown = (event: KeyboardEvent) => {
@@ -231,11 +238,20 @@
                                         source={msg.data}
                                         character={chara}
                                         chatID={msg.originalIndex}
+                                        preservePendingContent={editedBookmarks.includes(msg.chatId)}
                                     >
                                         {#snippet children(signal, projection)}
                                             <Chat
                                                     parserAbortSignal={signal}
                                                     parserProjection={projection}
+                                                    captureMessage={msg.target.message}
+                                                    captureViewportTarget={() => getActiveConversationSession()
+                                                        ? captureChatMessageTargetById(chatMessageContext, msg.chatId, "last")
+                                                        : msg.target}
+                                                    {selectedConversationOperations}
+                                                    onEditorOpen={() => editedBookmarks.push(msg.chatId)}
+                                                    onEditorClose={() => editedBookmarks = editedBookmarks.filter(id => id !== msg.chatId)}
+                                                    bookmarked
                                                     idx={msg.originalIndex}
                                                     message={msg.data}
                                                     name={msg.role === "user" ? getUserName() : chara.name}

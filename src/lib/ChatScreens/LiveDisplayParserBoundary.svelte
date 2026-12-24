@@ -88,7 +88,7 @@
         let lease: { release(): void } | null = null
         // Retain the published DOM while a refresh is admitted, but never carry
         // another conversation's markup or styles across navigation.
-        if (!preservePendingContent || readyOwner !== requestedOwner)
+        if (!untrack(() => preservePendingContent) || readyOwner !== requestedOwner)
             readySignal = null
         failed = false
         void untrack(() =>
