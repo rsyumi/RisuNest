@@ -258,7 +258,7 @@ export function initHotkey(){
     const SCROLL_COOLDOWN = 500
     
     document.addEventListener('dragover', (ev) => {
-        if (ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+        if (shortcutModifier(ev) && !ev.shiftKey && !ev.altKey) {
             const types = ev.dataTransfer?.types || []
             const isCharacterDrag = types.includes(RISU_SIDEBAR_DRAG_TYPE)
             
