@@ -1,7 +1,7 @@
 <script lang="ts">
     import PluginStartupNotice from 'src/lib/Others/PluginStartupNotice.svelte'
     import { openRisuNestSettingsTab } from "src/ts/setting/risuNestSettingsTabs";
-    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon } from "@lucide/svelte";
+    import { PlusIcon, TrashIcon, LinkIcon, CodeXmlIcon, PowerIcon, PowerOffIcon, ShieldIcon, ArrowUpDownIcon } from "@lucide/svelte";
     import { language } from "src/lang";
     import { alertCheckboxConfirm, alertError, alertConfirm, alertMd, alertSelect, alertToast } from "src/ts/alert";
     import { TriangleAlert } from '@lucide/svelte';
@@ -18,9 +18,11 @@
     import { resetAllPluginPermissions } from "src/ts/plugins/apiV3/v3.svelte";
 
     import { removeInstalledPlugin } from "src/ts/plugins/pluginRemoval";
+    import PluginOrderModal from "src/lib/Others/PluginOrderModal.svelte";
 
     // Keyed by plugin name so the open panels stay with their plugins when the order changes.
     let showParams: string[] = $state([])
+    let showOrder = $state(false)
 
     async function resetPluginPermissions() {
         if (!await alertConfirm(language.resetAllPluginPermissionsConfirm)) return
@@ -303,4 +305,21 @@
     >
         <CodeXmlIcon />
     </button>
+
+    {#if DBState.db.plugins?.filter((p) => p.version === '3.0').length > 1}
+        <button
+            onclick={() => {
+                showOrder = true
+            }}
+            class="hover:text-textcolor cursor-pointer"
+            title={language.pluginLoadOrder}
+            aria-label={language.pluginLoadOrder}
+        >
+            <ArrowUpDownIcon />
+        </button>
+    {/if}
 </div>
+
+{#if showOrder}
+    <PluginOrderModal onclose={() => { showOrder = false }} />
+{/if}

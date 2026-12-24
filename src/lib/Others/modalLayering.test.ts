@@ -15,6 +15,7 @@ const irisModal = readFileSync('src/lib/Others/IrisModal.svelte', 'utf8')
 const onboardingModal = readFileSync('src/lib/Others/OnboardingModal.svelte', 'utf8')
 const nativeFileJobDialog = readFileSync('src/lib/Others/NativeFileJobDialog.svelte', 'utf8')
 const persistentWorkingSetRecovery = readFileSync('src/lib/Others/PersistentWorkingSetRecovery.svelte', 'utf8')
+const pluginOrderModal = readFileSync('src/lib/Others/PluginOrderModal.svelte', 'utf8')
 const pluginPermissionDialog = readFileSync('src/lib/Others/PluginPermissionDialog.svelte', 'utf8')
 const pluginInstallDialog = readFileSync('src/lib/Others/PluginInstallDialog.svelte', 'utf8')
 const updatePopup = readFileSync('src/lib/Others/UpdatePopup.svelte', 'utf8')
@@ -54,6 +55,7 @@ const observer = readFileSync('src/ts/observer.svelte.ts', 'utf8')
  */
 const modalSources: Record<string, string> = {
     'AlertComp.svelte': alertComp,
+    'PluginOrderModal.svelte': pluginOrderModal,
     'PluginPermissionDialog.svelte': pluginPermissionDialog,
     'PopupEditor.svelte': popupEditor,
     'TextEditorPopup.svelte': textEditorPopup,

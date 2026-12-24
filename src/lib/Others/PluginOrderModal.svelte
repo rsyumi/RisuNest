@@ -1,11 +1,14 @@
 <script lang="ts">
     import { ArrowDown, ArrowUp, ArrowUpDownIcon, GripVerticalIcon, XIcon } from "@lucide/svelte";
-    import { onDestroy, onMount } from "svelte";
+    import { onDestroy, onMount, tick } from "svelte";
     import Sortable from 'sortablejs';
     import { language } from "src/lang";
+    import { alertError } from "src/ts/alert";
     import { DBState } from "src/ts/stores.svelte";
+    import { savePluginOrder } from "src/ts/plugins/pluginOrder";
     import { loadPlugins, type RisuPlugin } from "src/ts/plugins/plugins.svelte";
-    import { sortableOptions } from "src/ts/util";
+    import { destroySortableOnClose, sortableOptions, watchSortDrag } from "src/ts/sortableOptions";
+    import { modalNavigation } from "src/ts/ui/modalNavigation";
     import Button from "../UI/GUI/Button.svelte";
 
     interface Props {
@@ -14,25 +17,26 @@
 
     let { onclose }: Props = $props();
 
-    // Only V3 plugins run, so only their order can be changed.
-    const isMovable = (p: RisuPlugin) => p.version === '3.0'
-
-    const originalMovable: RisuPlugin[] = (DBState.db.plugins ?? []).filter(isMovable)
+    // Only V3 plugins run, so only their order can be changed. The order is stored by name, so a repeated name shows once.
+    const originalMovable: RisuPlugin[] = (DBState.db.plugins ?? [])
+        .filter((p: RisuPlugin, i: number, all: RisuPlugin[]) => p.version === '3.0' && all.findIndex((other) => other.name === p.name) === i)
+    const originalOrder = originalMovable.map((p) => p.name)
 
     // The order is staged here and only written to the database on Apply, so Cancel changes nothing.
     let movable: RisuPlugin[] = $state.raw([...originalMovable])
     let listElement: HTMLDivElement = $state()
     let sortable: Sortable = null
     let startNextNode: Node = null
+    let dragWatch: ReturnType<typeof watchSortDrag> | null = null
     let pressedBackdrop = false
+    let applying = $state(false)
+    let closed = false
 
-    const changed = $derived(movable.some((p, i) => p.name !== originalMovable[i].name))
+    const changed = $derived(movable.some((p, i) => p.name !== originalOrder[i]))
 
     onMount(() => {
         sortable = Sortable.create(listElement, {
             ...sortableOptions,
-            // Shorter touch hold than the shared 300ms.
-            delay: 70,
             // Arrow taps must not start a drag; preventOnFilter: false keeps their click.
             filter: '.no-sort, button',
             preventOnFilter: false,
@@ -47,24 +51,32 @@
             onStart: (evt) => {
                 // A node rather than an index: the last row must stay before Svelte's list anchor.
                 startNextNode = evt.item.nextSibling
+                dragWatch = watchSortDrag()
             },
             onEnd: (evt) => {
-                if(evt.oldIndex === evt.newIndex){
-                    return
-                }
+                const cancelled = dragWatch?.cancelled(evt)
+                dragWatch?.stop()
+                dragWatch = null
                 // Cancel the slide animation and put the row back, so Svelte is the only one moving DOM nodes.
                 for(const child of Array.from(evt.from.children) as HTMLElement[]){
                     child.style.transform = ''
                     child.style.transition = ''
                 }
                 evt.from.insertBefore(evt.item, startNextNode)
+                // An abandoned drag changes nothing.
+                if(cancelled || evt.oldIndex === evt.newIndex){
+                    return
+                }
                 move(evt.oldIndex, evt.newIndex)
             },
         })
     })
 
     onDestroy(() => {
-        sortable?.destroy()
+        closed = true
+        if(sortable){
+            destroySortableOnClose(sortable)
+        }
     })
 
     function move(from: number, to: number){
@@ -74,22 +86,31 @@
         movable = next
     }
 
-    function apply(){
-        if(changed){
-            // Rebuild from the current list by name, so plugins changed while this window was open (e.g. by hot reload) are kept.
-            const current: RisuPlugin[] = DBState.db.plugins ?? []
-            const currentMovable = current.filter(isMovable)
-            const order = movable.map((p) => p.name)
-            const sorted = order.map((name) => currentMovable.find((p) => p.name === name)).filter((p) => p)
-            const added = currentMovable.filter((p) => !order.includes(p.name))
-            DBState.db.plugins = [
-                ...sorted,
-                ...added,
-                ...current.filter((p) => !isMovable(p)),
-            ]
-            loadPlugins()
+    // Moving a row can take the focus from its button, and an end of the list disables it.
+    async function step(event: MouseEvent, index: number, by: number){
+        const button = event.currentTarget as HTMLButtonElement
+        move(index, index + by)
+        await tick()
+        const usable = button.disabled ? button.parentElement.querySelector<HTMLButtonElement>('button:not(:disabled)') : button
+        usable?.focus()
+    }
+
+    async function apply(){
+        if(applying){
+            return
         }
-        onclose()
+        applying = true
+        try {
+            await savePluginOrder(movable.map((p) => p.name))
+        } catch (error) {
+            applying = false
+            alertError(error)
+            return
+        }
+        loadPlugins().catch(alertError)
+        if(!closed){
+            onclose()
+        }
     }
 </script>
 
@@ -111,16 +132,16 @@
         <button
             class="plugin-order-up shrink-0 p-1 text-textcolor2 hover:text-textcolor transition-colors"
             disabled={index === 0}
-            aria-label="Move up"
-            onclick={() => move(index, index - 1)}
+            aria-label="{language.movePresetUp} {plugin.displayName ?? plugin.name}"
+            onclick={(e) => step(e, index, -1)}
         >
             <ArrowUp size={16} />
         </button>
         <button
             class="plugin-order-down shrink-0 p-1 text-textcolor2 hover:text-textcolor transition-colors"
             disabled={index === movable.length - 1}
-            aria-label="Move down"
-            onclick={() => move(index, index + 1)}
+            aria-label="{language.movePresetDown} {plugin.displayName ?? plugin.name}"
+            onclick={(e) => step(e, index, 1)}
         >
             <ArrowDown size={16} />
         </button>
@@ -129,7 +150,7 @@
 
 <!-- Close only when the press also started on the backdrop; a drag released outside the window would otherwise close it. -->
 <div
-    class="fixed inset-0 z-50 bg-black/60 flex justify-center items-center p-4"
+    class="fixed inset-0 z-modal bg-black/60 flex justify-center items-center p-4"
     role="presentation"
     onpointerdown={(e) => {
         pressedBackdrop = e.target === e.currentTarget
@@ -138,7 +159,13 @@
         if (pressedBackdrop && e.target === e.currentTarget) onclose();
     }}
 >
-    <div class="bg-darkbg rounded-lg flex flex-col w-full max-w-lg max-h-[90vh] overflow-hidden shadow-xl">
+    <div
+        class="bg-darkbg rounded-lg flex flex-col w-full max-w-lg max-h-[90dvh] overflow-hidden shadow-xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={language.pluginLoadOrder}
+        use:modalNavigation={{ close: onclose }}
+    >
         <div class="flex items-center justify-between gap-2 px-5 py-3 border-b border-textcolor/10 shrink-0">
             <span class="flex items-center gap-2 min-w-0 text-base font-semibold text-textcolor/90">
                 <ArrowUpDownIcon size={18} class="shrink-0" />
@@ -147,7 +174,7 @@
             <button
                 class="text-textcolor/50 hover:text-textcolor/90 transition-colors"
                 onclick={onclose}
-                aria-label="Close"
+                aria-label={language.close}
             >
                 <XIcon size={18} />
             </button>
@@ -164,7 +191,7 @@
 
         <div class="flex items-center justify-end gap-2 px-5 py-3 border-t border-textcolor/10 shrink-0">
             <Button styled="outlined" size="sm" onclick={onclose}>{language.cancel}</Button>
-            <Button size="sm" onclick={apply} disabled={!changed}>{language.apply}</Button>
+            <Button size="sm" onclick={apply} disabled={!changed || applying}>{language.apply}</Button>
         </div>
     </div>
 </div>

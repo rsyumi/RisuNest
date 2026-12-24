@@ -15,6 +15,7 @@ vi.mock('src/ts/plugins/apiV3/v3.svelte', () => ({ resetAllPluginPermissions: vi
 vi.mock('src/ts/stores.svelte', async () => ({
     DBState: { db: { plugins: [] as any[], currentPluginProvider: '', pluginPermissions: { synthetic: true } } },
     hotReloading: [], SettingsMenuIndex: (await import('svelte/store')).writable(0),
+    alertStore: (await import('svelte/store')).writable({ type: 'none', msg: '' }),
 }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('src/lib/UI/GUI/TextInput.svelte', async () => ({ default: (await import('../../Others/AlertCompDependencyStub.test.svelte')).default }))
@@ -43,6 +44,16 @@ async function remove() {
     await vi.waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce())
     await tick()
 }
+describe('plugin load order', () => {
+    it.each([['3.0', true], ['2.1', false]])('opens the order of two plugins when the second is API %s: %s', async (version, offered) => {
+        DBState.db.plugins = [structuredClone(plugin), { ...plugin, name: 'second', version }] as any
+        mounted = mount(PluginSettings, { target })
+        await tick()
+        document.querySelector<HTMLButtonElement>(`button[aria-label="${language.pluginLoadOrder}"]`)?.click()
+        await tick()
+        expect(document.querySelector(`[role="dialog"][aria-label="${language.pluginLoadOrder}"]`) !== null).toBe(offered)
+    })
+})
 describe('plugin removal option', () => {
     it.each([false, true])('removes the plugin with data option %s and retains permissions', async checked => {
         mocks.confirm.mockResolvedValue({ confirmed: true, checked })

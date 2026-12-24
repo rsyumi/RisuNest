@@ -2041,13 +2041,19 @@ export async function loadV3Plugins(plugins:RisuPlugin[], isCurrent: () => boole
 
         if (!isCurrent() || authorityReplacementFenced) return false;
         const current = () => isCurrent() && !authorityReplacementFenced;
-        const loadPromises = plugins.map(plugin => executePluginV3(plugin, current));
+        // The frames are prepared together, but the scripts start in list order.
+        let previous: Promise<void> = Promise.resolve();
+        const loadPromises = plugins.map(plugin => {
+            const started = executePluginV3(plugin, current, previous);
+            previous = started.catch(() => undefined);
+            return started;
+        });
         await Promise.all(loadPromises);
         return current();
     });
 }
 
-export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true){
+export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolean = () => true, previous?: Promise<void>){
     if (!isCurrent() || authorityReplacementFenced) return;
 
     const alreadyRunning = v3PluginInstances.find(p => p.name === plugin.name);
@@ -2086,6 +2092,7 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         host.onScriptSettled(closeClaimSession);
         addPluginUnloadCallback(plugin.name, closeClaimSession);
     }
+    await previous;
     if (!isCurrent() || authorityReplacementFenced) { await unloadV3Plugin(plugin.name); return; }
     host.run(iframe, plugin.script, plugin.name);
     console.log(`[RisuAI Plugin: ${plugin.name}] Loaded API V3 plugin.`);

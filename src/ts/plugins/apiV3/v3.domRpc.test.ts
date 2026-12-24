@@ -489,6 +489,30 @@ function __postToParent(message) {
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
     })
 
+    it('starts plugins in list order when an earlier one takes longer to prepare', async () => {
+        mocks.native = true
+        let prepareFirst = () => {}
+        const firstPrepared = new Promise<void>((resolve) => { prepareFirst = resolve })
+        const prepared: string[] = []
+        mocks.invoke.mockImplementation(async (command, args) => {
+            if (command !== 'pds_begin_plugin_claim_session') return null
+            if (args.owner === 'first-fixture') await firstPrepared
+            prepared.push(args.owner)
+            return null
+        })
+        const run = vi.spyOn(SandboxHost.prototype, 'run')
+
+        const loading = loadV3Plugins([
+            { name: 'first-fixture', script: '' },
+            { name: 'second-fixture', script: '' },
+        ] as any)
+        await vi.waitFor(() => expect(prepared).toEqual(['second-fixture']))
+        prepareFirst()
+        await loading
+
+        expect(run.mock.calls.map(([, , name]) => name)).toEqual(['first-fixture', 'second-fixture'])
+    })
+
     it('allows onUnload to reacquire the main document and remove its own DOM', async () => {
         await startFixture('cleanup-dom', `
             globalThis.rpcReady = (async () => {
