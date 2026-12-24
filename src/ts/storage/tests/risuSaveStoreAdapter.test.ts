@@ -34,7 +34,8 @@ vi.mock('../database.svelte', () => ({
     },
     presetTemplate: {},
 }))
-vi.mock('../../globalApi.svelte', () => ({ forageStorage: {} }))
+const remoteFiles = vi.hoisted(() => new Map<string, Uint8Array>())
+vi.mock('../../globalApi.svelte', () => ({ forageStorage: { getItem: async (key: string) => remoteFiles.get(key) ?? null } }))
 vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
 
 async function concatenate(chunks: AsyncIterable<Uint8Array>): Promise<Uint8Array> {
@@ -498,6 +499,91 @@ describe('RisuSave persistent store adapter', () => {
             expect(chat.promptPresetId).toBe('preset-a')
             expect(chat).not.toHaveProperty('bindedBotPreset')
         }
+    })
+
+    describe('characters whose chats are stored in separate blocks', () => {
+        const block = (type: RisuSaveType, name: string, value: unknown) =>
+            encodeRisuSaveBlock({ compression: false, type, name, data: JSON.stringify(value) })
+        const chat = (id: string, text = `${id} text`) => ({ id, name: id, message: [{ role: 'user', data: text }] })
+        const characterBlock = (chaId: string, chats: unknown, chatPage = 0) =>
+            block(RisuSaveType.CHARACTER_WITHOUT_CHAT, chaId, { chaId, name: chaId, chatPage, chats })
+        const split = (...ids: string[]) => ({ __risuSplitChats: 1, ids })
+        const chatBlock = (chaId: string, chatId: string, value: unknown = chat(chatId)) =>
+            block(RisuSaveType.CHAT, `chat-${chaId}-${chatId}`, { v: 1, chaId, chatId, chat: value })
+        const decodeCharacters = async (...blocks: Promise<Uint8Array>[]) =>
+            (await decodeRisuSave(await concatenate((async function* () {
+                yield magicRisuSaveHeader
+                yield* await Promise.all(blocks)
+            })()))).characters
+
+        it.each(['before', 'after'] as const)('restores the listed order from chat blocks %s the character', async (position) => {
+            const chats = [chatBlock('char-a', 'second'), chatBlock('char-b', 'other'),
+                chatBlock('char-a', 'first', { ...chat('first'), bindedBotPreset: 'preset-a' })]
+            const characters = [characterBlock('char-a', split('first', 'second'), 1), characterBlock('char-b', split('other')),
+                characterBlock('char-whole', [chat('own')]), characterBlock('char-empty', split())]
+
+            await expect(decodeCharacters(...(position === 'before' ? [...chats, ...characters] : [...characters, ...chats]))).resolves.toEqual([
+                { chaId: 'char-a', name: 'char-a', chatPage: 1, chats: [{ ...chat('first'), promptPresetId: 'preset-a' }, chat('second')] },
+                { chaId: 'char-b', name: 'char-b', chatPage: 0, chats: [chat('other')] },
+                { chaId: 'char-whole', name: 'char-whole', chatPage: 0, chats: [chat('own')] },
+                { chaId: 'char-empty', name: 'char-empty', chatPage: 0, chats: [] },
+            ])
+        })
+
+        it('shows a placeholder where a listed chat has no usable block', async () => {
+            const [character] = await decodeCharacters(
+                characterBlock('char-a', split('first', 'lost', 'empty', 'broken'), 2),
+                chatBlock('char-a', 'first'),
+                chatBlock('char-a', 'empty', null),
+                chatBlock('char-a', 'broken', ['not a chat']),
+            )
+
+            const placeholder = (id: string) => ({
+                id, name: 'Chat (failed to load)', note: '', localLore: [],
+                message: [{
+                    role: 'char', time: expect.any(Number),
+                    data: `[Chat data could not be loaded. Chat ID: ${id}. It may still be recoverable from a backup.]`,
+                }],
+            })
+            expect(character.chats).toEqual([chat('first'), placeholder('lost'), placeholder('empty'), placeholder('broken')])
+            expect(character.chatPage).toBe(2)
+        })
+
+        it('recovers unlisted chats of a stored character without doubling the ones it has', async () => {
+            const characters = await decodeCharacters(
+                chatBlock('char-a', 'unlisted', { name: 'unlisted', message: [] }),
+                characterBlock('char-a', split('listed')),
+                characterBlock('char-whole', [chat('own')]),
+                chatBlock('char-a', 'listed'),
+                chatBlock('char-a', 'listed', chat('listed', 'repeated')),
+                chatBlock('char-whole', 'own', chat('own', 'repeated')),
+                chatBlock('char-whole', 'unlisted'),
+                chatBlock('char-deleted', 'orphan'),
+            )
+
+            expect(characters.map(({ chaId, chats }) => [chaId, chats])).toEqual([
+                ['char-a', [chat('listed'), { id: 'unlisted', name: 'unlisted', message: [] }]],
+                ['char-whole', [chat('own'), chat('unlisted')]],
+            ])
+        })
+
+        it('opens the first chat when the stored page is outside the restored chats', async () => {
+            const [character] = await decodeCharacters(characterBlock('char-a', split('first'), 7), chatBlock('char-a', 'first'))
+            expect(character.chatPage).toBe(0)
+        })
+
+        it('attaches chat blocks to a character stored as a remote file', async () => {
+            const character = { chaId: 'char-a', name: 'char-a', chatPage: 0, chats: split('first') }
+            remoteFiles.set('remotes/char-a.local.bin', new TextEncoder().encode(JSON.stringify(character)))
+            try {
+                await expect(decodeCharacters(
+                    block(RisuSaveType.REMOTE, 'char-a', { v: 1, type: RisuSaveType.CHARACTER_WITHOUT_CHAT, name: 'char-a' }),
+                    chatBlock('char-a', 'first'),
+                )).resolves.toEqual([{ ...character, chats: [chat('first')] }])
+            } finally {
+                remoteFiles.clear()
+            }
+        })
     })
 
     it('streams deterministic bytes for the same revision', async () => {

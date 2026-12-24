@@ -429,6 +429,41 @@ export class RisuSaveEncoder {
     }
 }
 
+const SPLIT_CHATS_KEY = '__risuSplitChats'
+
+type ChatBlockPayload = {
+    v: number
+    chaId: string
+    chatId: string
+    chat: any
+}
+
+/** returns the recorded chat order of a split character, or null if the character holds its chats itself */
+function getSplitChatIds(character:any):string[]|null{
+    const chats = character?.chats
+    if(!chats || typeof chats !== 'object' || Array.isArray(chats) || !(SPLIT_CHATS_KEY in chats)){
+        return null
+    }
+    if(!Array.isArray(chats.ids)){
+        return []
+    }
+    return chats.ids.filter((id:unknown) => typeof id === 'string')
+}
+
+function makeMissingChatPlaceholder(chatId:string){
+    return {
+        id: chatId,
+        name: 'Chat (failed to load)',
+        note: '',
+        localLore: [],
+        message: [{
+            time: Date.now(),
+            data: `[Chat data could not be loaded. Chat ID: ${chatId}. It may still be recoverable from a backup.]`,
+            role: 'char'
+        }]
+    }
+}
+
 export class RisuSaveDecoder {
     private blocks: {
         name: string;
@@ -486,6 +521,9 @@ export class RisuSaveDecoder {
         }
         console.log('blocks',this.blocks)
         let directory: string[] = []
+        /** characters saved with CHARACTER_WITHOUT_CHAT + CHAT blocks, in block order */
+        const splitCharacters: { character: any, chatIds: string[] }[] = []
+        const chatRecords: ChatBlockPayload[] = []
         for(let i = 0; i < this.blocks.length; i++){
             const key = i;
             try {
@@ -531,8 +569,27 @@ export class RisuSaveDecoder {
                     case RisuSaveType.CHARACTER_WITHOUT_CHAT:{
                         db.characters ??= [];
                         const character = JSON.parse(this.blocks[key].content);
+                        //a CHARACTER_WITHOUT_CHAT block with a chats array is a legacy full character
+                        const chatIds = this.blocks[key].type === RisuSaveType.CHARACTER_WITHOUT_CHAT ? getSplitChatIds(character) : null;
+                        if(chatIds){
+                            //chats are attached after all blocks are read
+                            character.chats = [];
+                            splitCharacters.push({ character, chatIds });
+                        }
                         db.characters.push(character);
                         break
+                    }
+                    case RisuSaveType.CHAT:{
+                        const payload:ChatBlockPayload = JSON.parse(this.blocks[key].content);
+                        if(
+                            !payload || typeof payload.chaId !== 'string' || typeof payload.chatId !== 'string' ||
+                            !payload.chat || typeof payload.chat !== 'object' || Array.isArray(payload.chat)
+                        ){
+                            console.warn(`Invalid chat block ${this.blocks[key].name}, ignoring.`);
+                            break;
+                        }
+                        chatRecords.push(payload);
+                        break;
                     }
                     case RisuSaveType.BOTPRESET:{
                         db.botPresets = JSON.parse(this.blocks[key].content);
@@ -632,6 +689,7 @@ export class RisuSaveDecoder {
                 }
             }
         }
+        attachSplitChats(db, splitCharacters, chatRecords)
         //to fix botpreset bugs
         if(!Array.isArray(db.botPresets) || db.botPresets.length === 0){
             db.botPresets = [presetTemplate]
@@ -639,6 +697,83 @@ export class RisuSaveDecoder {
         }
 
         return db
+    }
+}
+
+/**
+ * Attaches decoded CHAT blocks to their split characters, in the recorded order.
+ * Missing chats become placeholders, unlisted chats of an existing character are appended,
+ * chats of a character that does not exist are dropped.
+ */
+function attachSplitChats(db:Database, splitCharacters:{ character: any, chatIds: string[] }[], chatRecords:ChatBlockPayload[]){
+    if(splitCharacters.length === 0 && chatRecords.length === 0){
+        return
+    }
+    const recordsByCharacter = new Map<string, ChatBlockPayload[]>()
+    for(const record of chatRecords){
+        if(!recordsByCharacter.has(record.chaId)){
+            recordsByCharacter.set(record.chaId, [])
+        }
+        recordsByCharacter.get(record.chaId).push(record)
+    }
+    const used = new Set<ChatBlockPayload>()
+    const takeChat = (record:ChatBlockPayload) => {
+        if(used.has(record)){
+            //only possible with duplicated chaIds; give each character its own copy
+            return JSON.parse(JSON.stringify(record.chat))
+        }
+        used.add(record)
+        return record.chat
+    }
+
+    for(const { character, chatIds } of splitCharacters){
+        const records = recordsByCharacter.get(character.chaId) ?? []
+        const takenHere = new Set<ChatBlockPayload>()
+        const chats:any[] = []
+        for(const chatId of chatIds){
+            const record = records.find((r) => r.chatId === chatId && !takenHere.has(r))
+            if(record){
+                takenHere.add(record)
+                const chat = takeChat(record)
+                chat.id ??= chatId
+                chats.push(chat)
+            }
+            else{
+                console.error(`Chat block ${chatId} of character ${character.chaId} is missing, inserting a placeholder.`)
+                chats.push(makeMissingChatPlaceholder(chatId))
+            }
+        }
+        character.chats = chats
+    }
+
+    //chat blocks that are not in the order list of their character
+    for(const record of chatRecords){
+        if(used.has(record)){
+            continue
+        }
+        const parent = (db.characters ?? []).find((c) => c?.chaId === record.chaId)
+        if(!parent){
+            console.warn(`Discarding chat ${record.chatId}: character ${record.chaId} does not exist.`)
+            continue
+        }
+        if(!Array.isArray(parent.chats)){
+            parent.chats = []
+        }
+        if(parent.chats.some((c) => c?.id === record.chatId)){
+            //a legacy character already holding this chat
+            continue
+        }
+        console.warn(`Recovering chat ${record.chatId} of character ${record.chaId} that is not in its chat list.`)
+        used.add(record)
+        record.chat.id ??= record.chatId
+        parent.chats.push(record.chat)
+    }
+
+    for(const { character } of splitCharacters){
+        const page = character.chatPage
+        if(character.chats.length > 0 && !(Number.isInteger(page) && page >= 0 && page < character.chats.length)){
+            character.chatPage = 0
+        }
     }
 }
 
