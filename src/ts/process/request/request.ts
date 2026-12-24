@@ -939,6 +939,16 @@ async function requestOoba(arg:RequestDataArgumentExtended):Promise<requestDataR
     
 }
 
+/** A Response reads bytes only, and a plugin streams text. */
+function textChunksToBytes(): TransformStream<string | Uint8Array, Uint8Array> {
+    const encoder = new TextEncoder()
+    return new TransformStream({
+        transform(chunk, control) {
+            control.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk)
+        }
+    })
+}
+
 async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () => Promise<void>):Promise<requestDataResponse> {
     const db = getDatabase()
     const isV3Model = arg.aiModel.startsWith('pluginmodel:::')
@@ -991,9 +1001,10 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
         else if(!d.success){
             return {
                 type: 'fail',
-                result: d.content instanceof ReadableStream ? await new Response(beforePlugin
-                    ? d.content.pipeThrough(new TransformStream(), { signal: arg.abortSignal })
-                    : d.content).text() : d.content,
+                result: d.content instanceof ReadableStream ? await new Response(d.content.pipeThrough(
+                    textChunksToBytes(),
+                    beforePlugin ? { signal: arg.abortSignal } : undefined,
+                )).text() : d.content,
                 noRetry: d.noRetry === true,
                 model: responseModel
             }

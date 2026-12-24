@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
@@ -96,6 +97,28 @@ describe('plugin provider failures', () => {
 
     it('is called once when a failed result sets noRetry', async () => {
         mocks.provider.mockResolvedValue({ success: false, content: 'invalid request', noRetry: true })
+
+        const res = await request()
+
+        expect(mocks.provider).toHaveBeenCalledTimes(1)
+        expect(res).toMatchObject({ type: 'fail', result: 'invalid request' })
+    })
+
+    it.each([
+        ['text', (text: string) => text],
+        ['bytes', (text: string) => new TextEncoder().encode(text)],
+    ])('is called once and shows the error streamed as %s', async (_name, chunk) => {
+        mocks.provider.mockImplementation(async () => ({
+            success: false,
+            content: new ReadableStream({
+                start(control) {
+                    control.enqueue(chunk('invalid '))
+                    control.enqueue(chunk('request'))
+                    control.close()
+                },
+            }),
+            noRetry: true,
+        }))
 
         const res = await request()
 
