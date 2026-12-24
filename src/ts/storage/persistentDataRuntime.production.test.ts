@@ -2019,7 +2019,7 @@ describe('received changes around the selected character or conversation', () =>
     })
 
     const pluginAccess = ({ store, runtime }: Pick<Awaited<ReturnType<typeof receiveRuntime>>, 'store' | 'runtime'>) => createPluginDatabaseAccess({
-        owner: { name: 'synthetic', source: 'plugin' } as never, store,
+        owner: { name: 'synthetic', source: 'plugin' } as never, store, getLiveRuntime: () => runtime,
         flushPendingData: (reason) => runtime.flushPendingDataLocally(reason),
         getCompatibilityDatabase: getDatabase,
         getSelectedCharacterId: () => 'new',
@@ -2043,6 +2043,25 @@ describe('received changes around the selected character or conversation', () =>
         getActiveConversationSession: () => runtime.getActiveConversationSession(), getSelectedConversation: () => null,
         isConversationGenerating: () => false, isGenerationRequestPhaseOpen: () => false, trackConversationPatch: () => () => undefined,
         commitPreparedUnitIntent: (reason, prepare) => runtime.commitPreparedUnitIntent(reason, prepare),
+    })
+
+    it.each([
+        ['a field', ['chats', 0, 'note'], 'patched', { note: 'patched' }],
+        ['a message list', ['chats', 0, 'message'], [{ role: 'user', data: 'patched', chatId: 'row' }], { message: [{ data: 'patched' }] }],
+        ['the folders of the chats', ['chatFolders'], [{ id: 'folder', name: 'patched', folded: false }], {}],
+    ])('stores the first chat of an open character when a plugin patches %s', async (_name, path, value, chat) => {
+        const { runtime, store, live, save, stored, storedChats, saveFailures } = await openHalfReceived(false, [])
+        const access = pluginAccess({ runtime, store })
+        const index = getDatabase().characters.findIndex((value) => value.chaId === 'new'), id = live().chats[0].id!
+        await access.patchDatabase([{ op: 'replace', path: ['characters', index, ...path], value }],
+            { allowedKeys: ['characters'], readOnlyPaths: [] }, { pluginName: 'synthetic', signal: new AbortController().signal })
+        expect(await storedChats()).toEqual([id])
+        expect(live().chats).toMatchObject([{ id, ...chat }])
+        live().name = 'Edited after the patch'
+        await save()
+        expect((await stored()).name).toBe('Edited after the patch')
+        expect((await store.readConversation('new', id))!.value).toMatchObject(chat)
+        expect(saveFailures).toEqual([])
     })
 
     it.each([true, false])('gives a plugin the first chat of an open character without storing it (windowed=%s)', async (windowed) => {

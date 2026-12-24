@@ -424,8 +424,11 @@ export function translateRootUnitIntents(db: Database, mutations: readonly UnitI
         let key = mutation.key
         if (field === 'botPresetsId' || field === 'selectedPersona') {
             if (mutation.type === 'set' && typeof mutation.value === 'number') {
-                const records = field === 'botPresetsId' ? db.botPresets : db.personas
-                const id = records[mutation.value]?.id
+                const presets = field === 'botPresetsId'
+                // The index counts in the list that the same write stores.
+                const order = rootIntents.get(JSON.stringify(['order', presets ? 'presets' : 'personas']))
+                const id = order?.type === 'set' ? (order.value as string[])[mutation.value]
+                    : (presets ? db.botPresets : db.personas)[mutation.value]?.id
                 if (!id) throw new Error('Selected record was not found')
                 result.push({ ...mutation, value: id })
             } else result.push(mutation)

@@ -1811,7 +1811,9 @@ interface RisuaiPluginAPI {
      * `characters`, so they have no index. RisuAI returns a character in cold storage as a
      * placeholder with `coldstorage` set, and a value written into it is lost: a plugin that
      * also runs there skips those characters and tests that `coldstorage` is still `undefined`.
-     * A character needs `chats` and a chat needs `message`, so a value without them is refused.
+     * A character needs `chats` and a chat needs `message`, so a value without them is refused,
+     * and so is a character whose `type` is not `character`.
+     * A patch and your plugin's other saves of the same data run in the order of the calls.
      * A character, chat, persona or module written without its id keeps the id of the entry it
      * replaces, or gets a new one.
      * @param operations - Operations to check and apply

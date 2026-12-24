@@ -6155,8 +6155,7 @@ export class SaveCoordinator {
         const ranges = canonicalClone([...conversations])
         let messages = canonicalClone([...wholeMessages])
         return this.enqueue(async () => {
-            storeWrittenFirstChats(mutations)
-            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
+            storeWrittenFirstChats(mutations, [...ranges, ...messages])
             await this.flushForWrite(reason, check?.saveFailed)
             ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision

@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 
+import { beginGenerationOutputScript, getGenerationOutputScript, openGenerationOutputPhase } from '../process/generationOutputPhase'
 import { selectedCharID } from '../stores.svelte'
 import { getDatabase, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../storage/database.svelte'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
@@ -16,7 +17,7 @@ import type { DbFieldFilter } from './apiV3/databaseFieldAccess'
 import { createPluginDatabaseAccess } from './pluginDatabaseAccess'
 
 const OWNER = 'patch-plugin'
-const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'customCSS', 'characterOrder']
+const keys = ['characters', 'modules', 'personas', 'plugins', 'pluginCustomStorage', 'maxContext', 'customCSS', 'characterOrder', 'selectedPersona']
 const rows = (chat: string, count = 3) => Array.from({ length: count }, (_, index) => (
     { role: index % 2 ? 'char' : 'user', data: `${chat} ${index}`, chatId: `${chat}-${index}` }))
 const chat = (id: string) => ({ id, name: id, note: '', localLore: [], fmIndex: -1, message: rows(id) })
@@ -194,6 +195,7 @@ describe('patchDatabase on the persistent store', () => {
         ['two conversations with one ID', ['characters', 1, 'chats'], [chat('same'), chat('same')], 'cannot write "characters.1.chats": two entries have the ID same'],
         ['a character without conversations', ['characters', 1], { type: 'character', name: 'broken' }, 'Plugin database character closed is not fully hydrated'],
         ['a list that is not one', ['modules'], {}, 'cannot write "modules": it needs an array of objects'],
+        ['a character of another type', ['characters', 0, 'type'], 'group', 'cannot write "characters.0.type": a character cannot be of the type group'],
     ])('refuses %s, which the store could not hold', async (_name, path, value, message) => {
         const { patch, saved } = await openLibrary()
         const before = await saved()
@@ -215,6 +217,48 @@ describe('patchDatabase on the persistent store', () => {
         expect(after.personas).toMatchObject([{ id: expect.stringMatching(/.+/), name: 'added' }, { id: 'persona' }])
         expect(after.customCSS).toBe('edited')
         expect(getDatabase().modules).toEqual(after.modules)
+    })
+
+    it.each([
+        ['added at the end', (added: object, own: object[]) => [...own, added], 1],
+        ['added before the others, at the index selected before', (added: object, own: object[]) => [added, ...own], 0],
+    ])('selects a persona that the same patch %s', async (_name, order, index) => {
+        const { patch, saved } = await openLibrary()
+        const personas = order({ id: 'added', name: 'added', personaPrompt: '', icon: '' }, safeStructuredClone(getDatabase().personas))
+        await patch(replace(['personas'], personas), replace(['selectedPersona'], index))
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe('added')
+        expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('added')
+    })
+
+    it('keeps the messages of conversations that take the ID of each other', async () => {
+        const { patch, saved } = await openLibrary()
+        const chats = ['characters', 1, 'chats']
+        await patch(
+            replace([...chats, 0, 'id'], 'closed-2'), replace([...chats, 1, 'id'], 'closed-1'),
+            replace([...chats, 0, 'message', 0, 'data'], 'edited'),
+        )
+        expect(characterOf(await saved(), 'closed').chats.map(({ id, name, message }) => [id, name, message.map(({ data }) => data)])).toEqual([
+            ['closed-2', 'closed-1', ['edited', 'closed-1 1', 'closed-1 2']], ['closed-1', 'closed-2', rows('closed-2').map(({ data }) => data)],
+        ])
+    })
+
+    it('tests a setting that holds an undefined field like a read without it', async () => {
+        const { patch, saved } = await openLibrary()
+        Object.assign(getDatabase().modules[0], { lorebook: undefined })
+        for (const lorebook of [{}, { lorebook: undefined }]) await patch(test(['modules', 0], { id: 'module-a', name: 'A', description: '', ...lorebook }))
+        await patch(test(['modules', 0, 'name'], 'A'), replace(['modules', 0, 'name'], 'edited'))
+        expect((await saved()).modules[0].name).toBe('edited')
+    })
+
+    it('adds a character without a type and a sidebar folder without a list', async () => {
+        const { patch, saved } = await openLibrary()
+        const { characters } = await saved()
+        const added = character('new', { type: undefined })
+        await patch(replace(['characters'], [...characters.filter(({ chaId }) => chaId !== 'archived'), added]), replace(['characterOrder'], [{ id: 'empty', name: 'Empty' }, 'open']))
+        const after = await saved()
+        expect(characterOf(after, 'new')).toMatchObject({ type: 'character', name: 'new' })
+        expect(after.characterOrder).toEqual([{ id: 'empty', name: 'Empty', data: [] }, 'open', 'new'])
     })
 
     it('reaches only the storage of the calling plugin', async () => {
@@ -261,6 +305,32 @@ describe('patchDatabase on the persistent store', () => {
         expect((await saved()).customCSS).toBe('patched')
     })
 
+    it.each([0, 1])('keeps its place among the saves of character %i and its chats', async (index) => {
+        const { access, context, patch, saved } = await openLibrary()
+        const id = ['open', 'closed'][index]
+        const at = (row: number) => ['characters', index, 'chats', 0, 'message', row, 'data']
+        const edited = chat(`${id}-1`)
+        edited.message[0].data = 'by the chat setter'
+        const last = { ...chat(`${id}-1`), message: rows('by the last setter') }
+        const whole = (await access.getCharacterFromIndex(index, context))!
+        whole.name = 'by the character setter'
+        await Promise.all([
+            access.setChatToIndex(index, 0, edited as never, context),
+            patch(test(at(0), 'by the chat setter'), replace(at(1), 'by the patch')),
+            access.setCharacterToIndex(index, whole, context),
+            patch(test(['characters', index, 'name'], 'by the character setter'), replace(at(2), 'by the last patch')),
+        ])
+        const after = characterOf(await saved(), id)
+        expect(after.name).toBe('by the character setter')
+        expect(after.chats[0].message.map(({ data }) => data)).toEqual(['by the chat setter', 'by the patch', 'by the last patch'])
+        await Promise.all([
+            access.setChatToIndex(index, 1, { ...chat(`${id}-2`), name: 'saved first' } as never, context),
+            patch(replace(at(0), 'overwritten')),
+            access.setChatToIndex(index, 0, last as never, context),
+        ])
+        expect(characterOf(await saved(), id).chats[0].message).toEqual(last.message)
+    })
+
     it('sends only the messages it changes to the store', async () => {
         const { patch, store } = await openLibrary()
         const commit = vi.spyOn(store, 'commit')
@@ -276,6 +346,87 @@ describe('patchDatabase on the persistent store', () => {
         await patch(replace(['characters', 0, 'name'], 'open'), replace(['characters', 1, 'chats', 0, 'message', 0, 'data'], 'closed-1 0'))
         await patch()
         expect(commit).not.toHaveBeenCalled()
+    })
+})
+
+describe('patchDatabase while a reply is written', () => {
+    const message = (row: number, field = 'data') => ['characters', 0, 'chats', 0, 'message', row, field]
+
+    /** A generation that writes the last row of the open chat. */
+    async function openReply() {
+        const library = await openLibrary()
+        const { runtime } = library, session = runtime.getActiveConversationSession()!, observer = vi.fn() as never
+        const phase = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
+            () => ({ messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true }) as never, () => true, observer)
+        onTestFinished(() => phase.close())
+        const live = () => getDatabase().characters[0].chats[0].message.map(({ data }) => data)
+        const write = (row: number, data: string) => session.edit(session.locate(row), { ...getDatabase().characters[0].chats[0].message[row], data })
+        return { ...library, phase, observer, live, write }
+    }
+
+    it('stores its other writes with those to the open conversation, or none of them', async () => {
+        const { patch, live, saved, store } = await openReply()
+        const others = [replace(['characters', 0, 'desc'], 'patched'), replace(['characters', 1, 'chats', 0, 'message', 0, 'data'], 'patched')]
+        const before = await saved()
+        const commit = vi.spyOn(store, 'commit').mockRejectedValueOnce(new Error('disk full'))
+        await expect(patch(replace(message(0), 'patched'), replace(['characters', 0, 'chats', 0, 'note'], 'patched'), ...others)).rejects.toThrow('disk full')
+        commit.mockRestore()
+        expect(live()).toEqual(rows('open-1').map(({ data }) => data))
+        expect(await saved()).toEqual(before)
+
+        await patch(replace(message(0), 'patched'), replace(['characters', 0, 'chats', 0, 'note'], 'patched'), ...others)
+        expect(live()).toEqual(['patched', 'open-1 1', 'open-1 2'])
+        const after = await saved()
+        expect(characterOf(after, 'open')).toMatchObject({ desc: 'patched', chats: [{ note: 'patched', message: [{ data: 'patched' }, {}, {}] }, {}] })
+        expect(characterOf(after, 'closed').chats[0].message[0].data).toBe('patched')
+    })
+
+    it('stores what is left when the reply ends after its other writes', async () => {
+        const { patch, phase, saved, store } = await openReply()
+        const commit = store.commit.bind(store)
+        vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            const result = await commit(input)
+            phase.loseOutput()
+            return result
+        })
+        await patch(replace(message(0), 'patched'), replace(['characters', 0, 'desc'], 'patched'))
+        expect(characterOf(await saved(), 'open')).toMatchObject({ desc: 'patched', chats: [{ message: [{ data: 'patched' }, { data: 'open-1 1' }, {}] }, {}] })
+    })
+
+    it.each([[true, false], [true, true], [false, false], [false, true]])(
+        'is tested again after a script changed the reply (tests it: %s, writes elsewhere too: %s)', async (tests, elsewhere) => {
+            const { patch, phase, observer, live, write, saved } = await openReply()
+            const endScript = beginGenerationOutputScript(observer)!
+            onTestFinished(endScript)
+            await phase.endStream()
+            const release = getGenerationOutputScript(observer)!.holdStructuralEdit()
+            const patched = patch(
+                ...(tests ? [test(message(2), 'open-1 2'), replace(message(2), 'overwritten')] : [replace(message(2, 'name'), 'Named')]),
+                ...(elsewhere ? [replace(['characters', 0, 'desc'], 'patched')] : []),
+            ).catch((error: Error) => error.message)
+            await expect(Promise.race([patched, new Promise((resolve) => setTimeout(resolve, 30, 'waiting'))])).resolves.toBe('waiting')
+            write(2, 'by the script')
+            release()
+            expect(await patched).toBe(tests ? 'patchDatabase test failed at "characters.0.chats.0.message.2.data"' : undefined)
+            expect(live()[2]).toBe('by the script')
+            const after = characterOf(await saved(), 'open')
+            expect(after.chats[0].message[2]).toEqual({ ...rows('open-1')[2], data: 'by the script', ...(tests ? {} : { name: 'Named' }) })
+            expect(after.desc).toBe(elsewhere && !tests ? 'patched' : 'open description')
+        },
+    )
+
+    it('writes beside a reply that has grown by the time it writes, however often that happens', async () => {
+        const { patch, live, write, runtime } = await openReply()
+        const writeLive = runtime.withLiveConversationWrite
+        vi.spyOn(runtime, 'withLiveConversationWrite').mockImplementation((...input) => {
+            write(2, `${live()[2]} grown`)
+            return writeLive(...input)
+        })
+        await patch(test(message(1), 'open-1 1'), replace(message(0), 'patched'), replace(message(2, 'name'), 'Named'))
+        expect(live()[0]).toBe('patched')
+        expect(getDatabase().characters[0].chats[0].message[2].name).toBe('Named')
+        await expect(patch(test(message(2), live()[2]), replace(message(0), 'patched again'))).rejects.toThrow('patchDatabase test failed')
+        expect(live()[0]).toBe('patched')
     })
 })
 

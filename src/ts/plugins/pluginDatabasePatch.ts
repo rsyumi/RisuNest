@@ -1,7 +1,9 @@
+import isEqual from 'lodash/isEqual'
 import type { Chat, Database, Message } from '../storage/database.svelte'
 import type { ConversationMutation } from '../storage/persistentDataStore'
 import type { CharacterOrder } from '../storage/characterOrderMutation'
 import { assertPinnedRevision, iterateUnarchivedPinnedCharacterSummaries } from '../storage/persistentRecordIterator'
+import { canonicalClone } from '../storage/saveCoordinatorHelpers'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { applyDatabasePatch, type DatabasePatchOptions, type DbPath } from './apiV3/databaseFieldAccess'
 import { capturePluginReadDiff, copyPluginAdmissionPositions, type PluginFieldIntent } from './pluginReadBaselines'
@@ -28,8 +30,10 @@ export interface PluginDatabasePatchSource {
 export interface PluginDatabasePatchPlan {
     units: PluginUnitMutation[]
     wholeMessages: PluginWholeMessageIntent[]
-    /** The stored form of a message list: only the rows the patch wrote into, or the whole list. */
-    messageRanges(intent: PluginWholeMessageIntent): ConversationMutation[]
+    /** The stored form of a message list: only the rows the patch wrote into, or the whole list in place of `count` rows. */
+    messageRanges(intent: PluginWholeMessageIntent, count?: number): ConversationMutation[]
+    /** The indexes the operations use for a conversation. */
+    positionOf(characterId: string, conversationId: string): readonly [character: number, conversation: number]
 }
 
 /** Stands for a message that no operation addresses. */
@@ -61,7 +65,30 @@ function operationPaths(operations: unknown, writes = false): DbPath[] {
         .map((operation) => operation.path)
 }
 
-export const patchWritesCharacters = (operations: unknown): boolean => operationPaths(operations, true).some((path) => path[0] === 'characters')
+export const patchAddressesCharacters = (operations: unknown, writes = false): boolean =>
+    operationPaths(operations, writes).some((path) => path[0] === 'characters')
+
+/**
+ * Whether what the patch tests or writes in a conversation changed after the patch was planned from `planned`.
+ * The text of the reply at `growingRow` comes from its stream, so a write to it is never late.
+ */
+export function patchIsOvertaken(
+    operations: unknown, position: readonly [number, number], planned: Chat, now: Chat, growingRow?: number,
+): boolean {
+    const conversation = ['characters', position[0], 'chats', position[1]]
+    return (operations as { op: string; path: DbPath }[]).some(({ op, path }) => {
+        if (!path.slice(0, 4).every((segment, index) => segment === conversation[index])) return false
+        let field = path.slice(4)
+        if (op === 'replace') {
+            // A message and any other field are written whole.
+            field = field.slice(0, field[0] === 'message' ? 2 : 1)
+            const wholeList = field.length === 0 || field[0] === 'message' && field.length === 1
+            if (growingRow !== undefined && (wholeList || field[0] === 'message' && field[1] === growingRow)) return false
+        }
+        const valueOf = (chat: Chat) => field.reduce<any>((value, segment) => value?.[segment], chat)
+        return !isEqual(valueOf(planned), valueOf(now))
+    })
+}
 
 /**
  * Reads what the operations address. Characters, conversations and messages around it are
@@ -158,10 +185,25 @@ async function readAddressedDatabase(source: PluginDatabasePatchSource, paths: P
     // Settings are read last, so that the patch applies to what the page holds now.
     for (const key of new Set(paths.map((path) => path[0]))) {
         if (typeof key === 'string' && key !== 'characters' && key !== 'pluginCustomStorage' && source.options.allowedKeys.includes(key)) {
-            detached[key] = source.readSetting(key)
+            detached[key] = comparable(source.readSetting(key))
         }
     }
     return { db: detached, messageCounts }
+}
+
+/** The working copy can hold `undefined` fields, which its stored form and a read of that lack. */
+const comparable = (value: unknown) => value === undefined ? undefined : canonicalClone(value)
+
+function withComparableValue(operation: any): unknown {
+    if (operation?.op !== 'test' || !isPlainObject(operation.value) && !Array.isArray(operation.value)) return operation
+    const key = operation.path?.[0]
+    if (key === 'characters' || key === 'pluginCustomStorage') return operation
+    try {
+        return { ...operation, value: comparable(operation.value) }
+    } catch {
+        // A value that JSON cannot hold equals nothing that is stored.
+        return operation
+    }
 }
 
 const identitiesOf = (records: unknown, id: string): unknown[] =>
@@ -199,7 +241,7 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
     const ids = new Map(writtenKeys.filter(isRecordKey).map((key) => [key, identitiesOf(db[key], recordIds[key])]))
     const diff = capturePluginReadDiff(written(), 'database')
 
-    applyDatabasePatch(db, operations, source.options)
+    applyDatabasePatch(db, Array.isArray(operations) ? operations.map(withComparableValue) : operations, source.options)
 
     const changedRows = new Map<string, Set<number>>()
     const writtenCharacters = new Set<number>()
@@ -216,6 +258,11 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
             identifyRecords(db[key], recordIds[key], (at) => path.length === 1 ? undefined : previous[at], path)
         }
         if (key !== 'characters') continue
+        if (path.length <= 2 || field === 'type') {
+            for (const { type } of path.length === 1 ? characters() : [characters()[index as number]]) {
+                if (type !== undefined && type !== 'character') throw new TypeError(`patchDatabase cannot write "${path.join('.')}": a character cannot be of the type ${type}`)
+            }
+        }
         if (path.length === 1) characters().forEach((_, at) => writtenCharacters.add(at))
         else if (path.length === 2 || field === 'chaId') writtenCharacters.add(index as number)
         else if (field === 'chats') {
@@ -226,10 +273,13 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
                 // A changed list or conversation is stored whole.
                 for (const chat of path.length === 3 ? chats : [chats[chatIndex as number]]) assertMessages(chat.message, path)
             } else if (chatField === 'message') {
-                const conversation = conversationKey(characters()[index as number].chaId, chats[chatIndex as number].id!)
+                const { chaId } = characters()[index as number], { id } = chats[chatIndex as number]
+                const conversation = conversationKey(chaId, id!)
                 if (path.length === 5) assertMessages(chats[chatIndex as number].message, path)
                 else {
                     assertMessages([chats[chatIndex as number].message[row as number]], path)
+                    // Under another ID, the other rows are not those that are stored there.
+                    if (id !== previous[chatIndex as number] || chaId !== ids.get('characters')![index as number]) continue
                     if (!changedRows.has(conversation)) changedRows.set(conversation, new Set())
                     changedRows.get(conversation)!.add(row as number)
                 }
@@ -241,17 +291,26 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
     const intents: PluginFieldIntent[] = diff(written())
     const { units, wholeMessages } = pluginUnitIntents(intents, 'database', source.owner, db, undefined, undefined,
         () => (source.readSetting('characterOrder') ?? []) as CharacterOrder)
+    // The same index can name another persona in a list that the patch replaces.
+    if (writtenKeys.includes('personas') && writtenKeys.includes('selectedPersona')) {
+        const key = JSON.stringify(['root', 'selectedPersona'])
+        if (!units.some((unit) => unit.key === key)) units.push({ key, type: 'set', value: db.selectedPersona })
+    }
     return {
         units,
         wholeMessages,
-        messageRanges({ characterId, conversationId, messages }) {
+        positionOf(characterId, conversationId) {
+            const at = ids.get('characters')!.indexOf(characterId)
+            return [at, chatIds[at].indexOf(conversationId)]
+        },
+        messageRanges({ characterId, conversationId, messages }, stored) {
             const key = conversationKey(characterId, conversationId)
             const target = { type: 'replace-range' as const, characterId, conversationId }
             const rows = changedRows.get(key)
-            const count = messageCounts.get(key) ?? 0
-            if (!rows || messages.length !== count) return [{ ...target, start: 0, deleteCount: count, messages }]
+            const planned = messageCounts.get(key) ?? 0, count = stored ?? planned
+            if (!rows || messages.length !== planned) return [{ ...target, start: 0, deleteCount: count, messages }]
             const ranges: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
-            for (const row of [...rows].sort((a, b) => a - b)) {
+            for (const row of [...rows].filter((row) => row < count).sort((a, b) => a - b)) {
                 const last = ranges.at(-1)
                 if (last && last.start + last.deleteCount === row) {
                     last.deleteCount++

@@ -300,19 +300,23 @@ export async function fitWriteToStore(
     return kept
 }
 
-/** Has the next save store the chat created on opening, for an operation that needs it stored. */
-export function storeFirstChat(characterId: string): void {
+/** Has the next save store the chat created on opening, for an operation that needs it stored. Returns whether that is new. */
+export function storeFirstChat(characterId: string): boolean {
     const firstChat = firstChats.get(characterId)
-    if (firstChat) firstChat.unused = false
+    if (!firstChat?.unused) return false
+    firstChat.unused = false
+    return true
 }
 
-/** The same for every character whose chats these units write. */
-export function storeWrittenFirstChats(units: readonly PersistentUnitMutation[]): void {
+/** The same for every character whose chats these units and messages write. */
+export function storeWrittenFirstChats(units: readonly PersistentUnitMutation[], messages: readonly { characterId: string }[] = []): boolean {
+    const written = new Set(messages.map(({ characterId }) => characterId))
     for (const { key } of units) {
         const [kind, name, id] = JSON.parse(key)
-        if (kind === 'conversation') storeFirstChat(name)
-        else if (kind === 'exists' && name === 'conversation' || kind === 'order' && name === 'conversations') storeFirstChat(id)
+        if (kind === 'conversation') written.add(name)
+        else if (kind === 'exists' && name === 'conversation' || kind === 'order' && name === 'conversations') written.add(id)
     }
+    return [...written].filter(storeFirstChat).length > 0
 }
 
 /** Notes which of the chats opening created a commit stored. From then on only the store tells whether one exists. */
