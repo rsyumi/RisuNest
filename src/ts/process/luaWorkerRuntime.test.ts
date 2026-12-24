@@ -2,6 +2,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import binaryen from 'binaryen'
 import { afterEach, expect, test } from 'vitest'
 import { LuaFactory } from 'wasmoon'
 import { LuaAsyncifyRuntime } from './luaAsyncifyRuntime'
@@ -185,4 +186,18 @@ test('runs Lua finalizers with host APIs when new invocation arguments trigger c
     await runtime.invoke('prepare', [])
     expect(await runtime.invoke('run', ['x'.repeat(1024 * 1024)])).toBe(1024 * 1024)
     expect(finalized).toBe(200)
+})
+
+// WebKit takes gigabytes to optimize the interpreter loop when it reads the state more often.
+test('reads the suspension state once on entry and once after each call', async () => {
+    const module = binaryen.readBinary(await readFile(resolve('src/ts/process/lua/worker.wasm')))
+    const [header, ...functions] = module.emitText().split(/\n (?=\(func )/)
+    module.dispose()
+    const getter = /\(export "asyncify_get_state" \(func (\S+?)\)\)/.exec(header)![1]
+    const read = /\(global\.get \S+?\)/.exec(functions.find(text => text.startsWith(`(func ${getter} `))!)![0]
+    const count = (text: string, part: string) => text.split(part).length - 1
+    const reading = functions.filter(text => text.includes(read) && !text.startsWith(`(func ${getter} `))
+    expect(reading.length).toBeGreaterThan(400)
+    expect(reading.filter(text => count(text, read) > count(text, '(call') + 1)
+        .map(text => text.slice(0, text.indexOf('\n')))).toEqual([])
 })
