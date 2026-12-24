@@ -7,6 +7,7 @@ import type { PersistentDataRuntime } from '../persistentDataRuntime'
 import type { PinnedPublication } from '../saveCoordinator'
 import { NativeFileJobActivationCommittedError, NativeFileJobActivationUnresolvedError, NativeFileJobError, syntheticNativeFileJobStatus, type NativeFileJobStatus, type NativeFileRestoreJobOptions } from '../nativeFileJobs'
 import { prepareExternalDatabaseImport } from '../upstreamImport'
+import { noRestoreLosses, restoreLossWarnings } from '../restoreLosses'
 import type { OfficialAccountAssetOptions, OfficialAccountAssetOutcome } from './officialAccountAssetOutcome'
 import type { OfficialPublicationOptions } from './officialAccountSnapshot'
 import type { OfficialPullResult } from './officialAccountSnapshot'
@@ -34,9 +35,11 @@ export async function restoreNativeOfficialAccountCandidate(
 ): Promise<{ revision: DataRevision }> {
     try {
         const { prepareUpstreamImport } = await import('../importedIdentity')
-        const outcome = await runtime.replacePersistentDatabase(prepareUpstreamImport(prepareExternalDatabaseImport(candidate)), 'native-official-compatibility-restore', {
+        const losses = noRestoreLosses()
+        const database = prepareUpstreamImport(prepareExternalDatabaseImport(candidate, losses))
+        const outcome = await runtime.replacePersistentDatabase(database, 'native-official-compatibility-restore', {
             upstreamImport: true,
-            upstreamImportWarnings: warnings,
+            upstreamImportWarnings: [...warnings, ...restoreLossWarnings(losses)],
             expectedRevision,
             signal,
         })

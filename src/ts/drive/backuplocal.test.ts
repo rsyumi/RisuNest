@@ -7,7 +7,8 @@ import type { Database } from '../storage/database.svelte'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { createLeaseStub } from '../storage/persistentDataStore.testSupport'
-import { decodeRisuSave, encodeRisuSaveLegacy } from '../storage/risuSave'
+import { decodeRisuSave, encodeRisuSaveLegacy, RisuSaveType } from '../storage/risuSave'
+import { blockRisuSave } from '../storage/risuSave.testSupport'
 import { risuSaveFixtureDatabase } from '../storage/tests/risuSaveFixtures'
 import { sleep } from '../util'
 import { invoke } from '@tauri-apps/api/core'
@@ -351,6 +352,38 @@ describe('local backup persistent snapshot', () => {
         expect(alertActionConfirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: language.backupLoadConfirm }))
         expect(vi.mocked(alertActionConfirm).mock.calls[0][0].description).not.toContain(language.checkboxConfirmation.dataReplacementDescription)
         expect(state.replacePersistentDatabase).toHaveBeenCalledTimes(answer ? 1 : 0)
+    })
+
+    it.each([false, true])('names the chats a split database leaves out, and stops at a damaged character (%s)', async (damaged) => {
+        state.native = false
+        const { alertCheckboxConfirm } = await import('../alert')
+        const { language } = await import('../../lang')
+        const file = backupFile('split.bin', backupArchive(backupEntry('database.risudat', await blockRisuSave(
+            [RisuSaveType.BOTPRESET, 'preset', [{ id: 'preset-1', name: 'Preset' }]],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', { type: 'character', chaId: 'char-kept', name: 'Kept', chats: [] }],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'group', { type: 'group', chaId: 'group', name: 'Group', chats: [] }],
+            [RisuSaveType.CHAT, 'chat-char-gone-chat-1', { v: 1, chaId: 'char-gone', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }],
+            ...(damaged ? [[RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-gone', '{"chaId":'] as [RisuSaveType, string, unknown]] : []),
+        ))))
+        const input = document.createElement('input')
+        Object.defineProperty(input, 'files', { value: [file] })
+        const click = vi.spyOn(input, 'click').mockImplementation(() => {})
+        const createElement = vi.spyOn(document, 'createElement').mockReturnValueOnce(input)
+        const { importLegacyBackupWithWebView } = await import('./backuplocal')
+        const pending = importLegacyBackupWithWebView(state.fallbackContext, {}, language.backupLoadConfirm)
+        await vi.waitFor(() => expect(click).toHaveBeenCalledOnce())
+        input.dispatchEvent(new Event('change'))
+        if (damaged) {
+            await expect(pending).rejects.toMatchObject({ code: 'backup-database-invalid' })
+            expect(state.replacePersistentDatabase).not.toHaveBeenCalled()
+        } else {
+            await expect(pending).resolves.toMatchObject({ warningCodes: ['skipped-backup-data:1', 'excluded-backup-characters:1'] })
+            const { data, excludedCharacters } = language.portableBackup.omittedRestoreData
+            expect(vi.mocked(alertCheckboxConfirm).mock.calls[0][0].description)
+                .toBe([language.checkboxConfirmation.dataReplacementDescription, data(1), excludedCharacters(1)].join('\n\n'))
+            expect(state.replacePersistentDatabase.mock.calls[0][0].characters.map(({ chaId }) => chaId)).toEqual(['char-kept'])
+        }
+        createElement.mockRestore()
     })
 
     it('stops a WebView import after cancellation without publishing staged attachments', async () => {

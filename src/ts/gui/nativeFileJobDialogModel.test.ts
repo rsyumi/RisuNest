@@ -301,6 +301,14 @@ describe('nativeFileJobDialogModel', () => {
         expect(model.warnings).toEqual([copy.warningPluginValuesSkipped.replace('{0}', '2')])
     })
 
+    it('says how much a restore left out of the library', () => {
+        const model = buildNativeFileJobDialogModel(null, outcome({
+            warningCodes: ['skipped-backup-data:2', 'remote-backup-data:1', 'missing-backup-data:3', 'excluded-backup-characters:4'],
+        }), 0)
+        const { data, remote, missing, excludedCharacters } = languageEnglish.portableBackup.omittedRestoreData
+        expect(model.warnings).toEqual([data(2), remote(1), missing(3), excludedCharacters(4)])
+    })
+
     it('shows the non-atomic save warning only while an Android save runs', () => {
         const saving = buildNativeFileJobDialogModel(
             running({

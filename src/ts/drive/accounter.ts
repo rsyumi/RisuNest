@@ -4,6 +4,7 @@ import { getDatabase } from "../storage/database.svelte"
 import { alertActionConfirm, alertCheckboxConfirm, alertConfirm, alertError, alertMd, alertNormal, alertSelect, alertWait } from "../alert"
 import { AppendableBuffer } from "../globalApi.svelte"
 import { decodeRisuSave } from "../storage/risuSave"
+import { noRestoreLosses, restoreLossWarnings, RisuSaveDamagedError } from "../storage/restoreLosses"
 import { language } from "src/lang"
 import { fetchProtectedResource, isSionywActive, needsSionywLoginOnThisDevice } from "../sionyw"
 import { fetchAccountResource, requestSionywRelogin, sendAccountRequest } from "../storage/accountRequest"
@@ -190,7 +191,15 @@ export async function loadRisuAccountBackup() {
 
         alertWait("Loading backup")
 
-        const candidate = await decodeRisuSave(buf.buffer)
+        const losses = noRestoreLosses()
+        let candidate: Awaited<ReturnType<typeof decodeRisuSave>>
+        try {
+            candidate = prepareExternalDatabaseImport(await decodeRisuSave(buf.buffer, { losses }), losses)
+        } catch (error) {
+            if (!(error instanceof RisuSaveDamagedError)) throw error
+            alertError(language.accountBackupUnavailable)
+            return
+        }
         const expansion = await expandColdPayloads(candidate, getAccountColdStorageItem)
         if (expansion.unavailableKeys.length > 0) {
             alertError(language.accountBackupUnavailable)
@@ -198,6 +207,7 @@ export async function loadRisuAccountBackup() {
         }
         const plugins = await importColdPluginStorage(candidate, getAccountColdStorageItem)
         const warnings = [
+            ...restoreLossWarnings(losses),
             ...(plugins.omitted > 0 ? [language.portableBackup.omittedRestoreData.pluginStorage(plugins.omitted)] : []),
             ...(plugins.tooLarge > 0 ? [language.portableBackup.omittedRestoreData.oversizedPluginStorage(plugins.tooLarge)] : []),
         ]

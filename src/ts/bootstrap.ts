@@ -89,7 +89,7 @@ import { resolveBlobStore } from "./storage/platformBlobStore";
 import {
     OfficialAccountSnapshotAdapter,
     createOfficialAssociationMarkers,
-    type OfficialRestoreOmissions,
+    officialRestoreWarnings,
 } from "./storage/sync/officialAccountSnapshot";
 import { createNativeOfficialAccountAssets } from "./storage/sync/nativeOfficialAccountAssets";
 import { getSyncConflictBackupStore } from "./storage/sync/syncConflictBackup";
@@ -461,14 +461,6 @@ export async function loadData() {
                 },
             })
             : undefined
-        const pluginOmissionWarnings = (omissions?: OfficialRestoreOmissions) => [
-            ...(omissions?.pluginStorage
-                ? [language.portableBackup.omittedRestoreData.pluginStorage(omissions.pluginStorage)]
-                : []),
-            ...(omissions?.oversizedPluginStorage
-                ? [language.portableBackup.omittedRestoreData.oversizedPluginStorage(omissions.oversizedPluginStorage)]
-                : []),
-        ]
         const officialAdapter = new OfficialAccountSnapshotAdapter({
             store: runtime.store,
             resolveBlobs: resolveBlobStore,
@@ -479,14 +471,14 @@ export async function loadData() {
                 ? undefined
                 : (omissions) => alertActionConfirm({
                     title: language.loadDataFromAccount,
-                    description: pluginOmissionWarnings(omissions).join('\n\n'),
+                    description: officialRestoreWarnings(omissions).join('\n\n'),
                     actionLabel: language.confirm,
                     cancelLabel: language.cancel,
                 }),
             restoreCandidate: isTauri
                 ? (candidate, expectedRevision, signal, omissions) => restoreNativeOfficialAccountCandidate(
                     runtime, candidate, expectedRevision, signal,
-                    [language.risuNest.backup.officialRestoreInlayWarning, ...pluginOmissionWarnings(omissions)],
+                    [language.risuNest.backup.officialRestoreInlayWarning, ...officialRestoreWarnings(omissions)],
                 )
                 : undefined,
             markPublished: () => undefined,

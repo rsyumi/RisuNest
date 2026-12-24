@@ -1,4 +1,5 @@
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { language } from 'src/lang'
 import { describe, expect, it, vi } from 'vitest'
 import * as mobileTasks from '../../mobileBackgroundTask'
 import { unprotectedMobileTask } from '../../mobileBackgroundTask.testSupport'
@@ -13,7 +14,9 @@ import type { BlobMetadata, BlobStore } from '../blobStore'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
 import type { Database } from '../database.svelte'
 import { RevisionConflictError, type PersistentDataStore } from '../persistentDataStore'
-import { decodeRisuSave, encodeRisuSaveLegacy } from '../risuSave'
+import { noRestoreLosses } from '../restoreLosses'
+import { decodeRisuSave, encodeRisuSaveLegacy, RisuSaveType } from '../risuSave'
+import { blockRisuSave } from '../risuSave.testSupport'
 import { UNOWNED_PLUGIN_OWNER } from '../../plugins/pluginOwner'
 import { streamRisuSaveFromStore } from '../risuSaveStoreAdapter'
 import { risuSaveFixtureDatabase } from '../tests/risuSaveFixtures'
@@ -25,6 +28,7 @@ import {
 import {
     OfficialAccountSnapshotAdapter,
     createOfficialAssociationMarkers,
+    officialRestoreWarnings,
     type OfficialAccountSnapshotDependencies,
     type OfficialAssociationMarkers,
     type OfficialNativeAssetPublisher,
@@ -1328,7 +1332,31 @@ describe('OfficialAccountSnapshotAdapter pull', () => {
         ])
         expect((await harness.store.readPluginStorage(UNOWNED_PLUGIN_OWNER, 'zero'))?.value).toBe(0)
         expect((await harness.store.readPluginStorage(UNOWNED_PLUGIN_OWNER, 'large'))?.value).toBeNull()
-        expect(restore ? restoreCandidate.mock.calls[0][3] : confirmOmissions.mock.calls[0][0]).toEqual({ pluginStorage: 1, oversizedPluginStorage: 0 })
+        expect(restore ? restoreCandidate.mock.calls[0][3] : confirmOmissions.mock.calls[0][0]).toEqual({ ...noRestoreLosses(), pluginStorage: 1, oversizedPluginStorage: 0 })
+    })
+
+    it('opens a damaged account snapshot in a browser once its losses are confirmed, and stops an explicit restore', async () => {
+        const character = { type: 'character', chaId: 'char-kept', name: 'Kept', chats: [] }
+        const bytes = await blockRisuSave(
+            [RisuSaveType.ROOT, 'root', { username: 'Remote user', __directory: ['char-kept', 'char-broken', 'chat-char-broken-chat-1', 'char-lost'] }],
+            [RisuSaveType.BOTPRESET, 'preset', [{ id: 'preset-1', name: 'Preset' }]],
+            [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', character],
+            [RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-broken', '{"chaId":'],
+            [RisuSaveType.CHAT, 'chat-char-broken-chat-1', { v: 1, chaId: 'char-broken', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }],
+        )
+        const confirmOmissions = vi.fn<NonNullable<OfficialAccountSnapshotDependencies['confirmOmissions']>>(async () => true)
+        const web = await makeHarness({ databaseRead: { kind: 'value', bytes }, confirmOmissions })
+
+        await expect(web.adapter.pull()).resolves.toMatchObject({ kind: 'activated' })
+        expect(confirmOmissions).toHaveBeenCalledExactlyOnceWith(
+            { ...noRestoreLosses(), data: 2, missing: 1, pluginStorage: 0, oversizedPluginStorage: 0 })
+        const { data, missing } = language.portableBackup.omittedRestoreData
+        expect(officialRestoreWarnings(confirmOmissions.mock.calls[0][0])).toEqual([data(2), missing(1)])
+
+        const restoreCandidate = vi.fn()
+        const native = await makeHarness({ databaseRead: { kind: 'value', bytes }, restoreCandidate })
+        await expect(native.adapter.pull()).rejects.toMatchObject({ name: 'RisuSaveDamagedError' })
+        expect(restoreCandidate).not.toHaveBeenCalled()
     })
 
     it('leaves the library unchanged when a web restore that leaves plugin values out is declined', async () => {

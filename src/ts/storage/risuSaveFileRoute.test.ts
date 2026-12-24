@@ -10,6 +10,8 @@ import {
     type RisuSaveFileRouteDependencies,
 } from './risuSaveFileRoute'
 import * as risuSaveFileRoute from './risuSaveFileRoute'
+import { RisuSaveDamagedError } from './restoreLosses'
+import { language } from 'src/lang'
 
 function dependencies(platform: 'native-desktop' | 'web'): RisuSaveFileRouteDependencies {
     return {
@@ -704,7 +706,7 @@ describe('RisuSave picker route', () => {
 
         expect(imported?.mode).toBe('web')
         expect(exported?.mode).toBe('web')
-        expect(deps.decodeRisuSave).toHaveBeenCalledWith(Uint8Array.from([1, 2, 3]))
+        expect(vi.mocked(deps.decodeRisuSave).mock.calls[0][0]).toEqual(Uint8Array.from([1, 2, 3]))
         expect(runtime.replacePersistentDatabase).toHaveBeenCalledWith(
             { username: 'Web import', characters: [], explicitGlobalChatVariables: {} },
             'risu-save-file-import',
@@ -733,6 +735,41 @@ describe('RisuSave picker route', () => {
 
         expect(imported?.warningCodes).toEqual(['upstream-restore-losses'])
         expect(vi.mocked(runtime.replacePersistentDatabase).mock.calls[0][0].pluginCustomStorage).toEqual({ kept: 0 })
+    })
+
+    it.each([true, false])('names what a browser import leaves out before it replaces the library (confirmed %s)', async (confirmed) => {
+        const deps = dependencies('web')
+        const runtime = deps.runtime()
+        deps.runtime = () => runtime
+        deps.confirmLosses = vi.fn(async () => confirmed)
+        vi.mocked(deps.decodeRisuSave).mockImplementationOnce(async (_bytes, { losses }) => {
+            Object.assign(losses!, { data: 2, missing: 1 })
+            return {
+                characters: [{ type: 'group', chaId: 'group' }, { type: 'character', chaId: 'kept', chats: [] }],
+                pluginCustomStorage: { _coldpluginIndex: 'index-id' },
+            }
+        })
+
+        const imported = importRisuSaveFromPicker({}, deps)
+
+        if (confirmed) await expect(imported).resolves.toMatchObject({
+            warningCodes: ['skipped-backup-data:2', 'missing-backup-data:1', 'excluded-backup-characters:1', 'upstream-restore-losses'],
+        })
+        else await expect(imported).rejects.toMatchObject({ name: 'AbortError' })
+        const { data, missing, excludedCharacters, pluginStorage } = language.portableBackup.omittedRestoreData
+        expect(deps.confirmLosses).toHaveBeenCalledExactlyOnceWith([data(2), missing(1), excludedCharacters(1), pluginStorage(1)])
+        expect(runtime.replacePersistentDatabase).toHaveBeenCalledTimes(confirmed ? 1 : 0)
+    })
+
+    it('stops a browser import of a damaged save without replacing the library', async () => {
+        const deps = dependencies('web')
+        const runtime = deps.runtime()
+        deps.runtime = () => runtime
+        vi.mocked(deps.decodeRisuSave).mockRejectedValueOnce(new RisuSaveDamagedError('Synthetic damage'))
+
+        await expect(importRisuSaveFromPicker({}, deps)).rejects.toMatchObject({ name: 'NativeFileJobError', code: 'corrupt-input' })
+
+        expect(runtime.replacePersistentDatabase).not.toHaveBeenCalled()
     })
 
     it.each(['native-desktop', 'native-ios'] as const)('retains native failure and source cleanup on %s without a browser read', async platform => {

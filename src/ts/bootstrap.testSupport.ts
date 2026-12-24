@@ -234,6 +234,7 @@ export function officialAccountSnapshotModule() {
     return {
         OfficialAccountSnapshotAdapter: class {} as unknown as Snapshot['OfficialAccountSnapshotAdapter'],
         createOfficialAssociationMarkers: () => stub<ReturnType<Snapshot['createOfficialAssociationMarkers']>>({}),
+        officialRestoreWarnings: () => [],
     } satisfies Partial<Snapshot>
 }
 

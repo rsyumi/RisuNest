@@ -1,4 +1,5 @@
 import type { Database } from './database.svelte'
+import type { RestoreLosses } from './restoreLosses'
 
 export function importMessageNameSettings(value: Record<string, unknown>): void {
     for (const [upstream, local] of [
@@ -23,8 +24,9 @@ export function exportMessageNameSettings(value: Record<string, unknown>): Recor
 }
 
 /** Converts a detached upstream database before it enters the persistent store. */
-export function prepareExternalDatabaseImport(database: Database): Database {
+export function prepareExternalDatabaseImport(database: Database, losses?: RestoreLosses): Database {
     const excluded = new Set<string>(['§temp'])
+    const held = database.characters.length
     database.characters = database.characters.filter(character => {
         const record = character as unknown as Record<string, unknown>
         if (record.type === 'group' || record.chaId === '§temp') {
@@ -33,6 +35,7 @@ export function prepareExternalDatabaseImport(database: Database): Database {
         }
         return true
     })
+    if (losses) losses.excludedCharacters += held - database.characters.length
     if (Array.isArray(database.characterOrder)) {
         database.characterOrder = database.characterOrder.filter(entry => {
             if (typeof entry === 'string') return !excluded.has(entry)

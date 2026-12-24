@@ -29,6 +29,7 @@ import { classifyPocketRisuEntry, PocketRisuInlayImporter } from "./pocketRisuBa
 import { createLegacyBackupAttachments } from './legacyBackupAttachments';
 import { isTauri, isTauriDesktop } from "src/ts/platform"
 import { decodeRisuSave } from "../storage/risuSave";
+import { noRestoreLosses, restoreLossCodes, restoreLossWarnings } from "../storage/restoreLosses";
 import { relaunch } from "../desktopRelaunch";
 import { decryptBuffer, encryptBuffer, sleep } from "../util";
 import { hubURL } from "../characterCards";
@@ -650,14 +651,15 @@ async function importLegacyBackupFile(
             }
         }
         checkCancelled()
+        const losses = noRestoreLosses()
         let decoded: Awaited<ReturnType<typeof decodeRisuSave>>
         try {
-            decoded = await decodeRisuSave(db)
+            decoded = await decodeRisuSave(db, { losses })
         } catch (error) {
             checkCancelled()
             throw backupFailure('backup-database-invalid', 'Could not decode the backup database', error)
         }
-        const dbData = prepareExternalDatabaseImport(decoded)
+        const dbData = prepareExternalDatabaseImport(decoded, losses)
         counts.characters = dbData.characters?.length ?? 0
         counts.charactersTotal = counts.characters
         counts.presets = dbData.botPresets?.length ?? 0
@@ -678,11 +680,12 @@ async function importLegacyBackupFile(
             .filter((key) => !isColdStorageBackupData(restoredColdStoragePayloads.get(key)))
         const affectedCold = getColdStorageAffectedCharacters(dbData, missingColdStorageKeys)
         upstreamLosses.coldMissing = missingColdStorageKeys.length
-        const warnings = [
+        const attachmentWarnings = [
             ...(missingColdStorageKeys.length === 0 ? []
                 : [language.errors.coldStorageIncompleteRestoreConfirm(affectedCold.characterNames.join(', '), missingColdStorageKeys.length, affectedCold.unresolvedKeys.length, false)]),
             ...(plugins.omitted === 0 ? [] : [language.portableBackup.omittedRestoreData.pluginStorage(plugins.omitted)]),
         ]
+        const warnings = [...restoreLossWarnings(losses), ...attachmentWarnings]
         const description = [language.checkboxConfirmation.dataReplacementDescription, ...warnings].join('\n\n')
         if (!isTauri && !(await hasLibraryCharacters()
             ? (await alertCheckboxConfirm({
@@ -701,7 +704,8 @@ async function importLegacyBackupFile(
             }))) {
             throw cancelledError()
         }
-        if (warnings.length > 0 && !warningCodes.includes('upstream-restore-losses')) warningCodes.push('upstream-restore-losses')
+        warningCodes.push(...restoreLossCodes(losses))
+        if (attachmentWarnings.length > 0 && !warningCodes.includes('upstream-restore-losses')) warningCodes.push('upstream-restore-losses')
         await expandColdPayloads(dbData, async (key) => coldItemFromMap(restoredColdStoragePayloads, key))
         prepareExternalDatabaseImport(dbData)
         counts.characters = dbData.characters.length

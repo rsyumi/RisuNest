@@ -21,6 +21,7 @@ import {retryCommittedWorkingSetRefreshWithContinuation} from './committedWorkin
 import {restoreNativeOfficialAccountCandidate} from './sync/nativeOfficialAccountFlow'
 import {createPluginStartupGate} from '../plugins/pluginStartupGate'
 import {subscribeSyncBindingChanges} from './sync/bindingChanges'
+import {language} from 'src/lang'
 import {get} from 'svelte/store'
 async function createHarness(officialPublisher?: OfficialRevisionPublisher, captureWorkingSet = false) {
     let database = makeDatabase()
@@ -317,6 +318,7 @@ describe('direct native upstream import publication',()=>{
             const handed=vi.mocked(h.store.replaceFromDatabase).mock.calls[0][0]
             expect(handed).toMatchObject({explicitGlobalChatVariables:{shared:'1'}})
             expect(handed.characters.map(character=>character.chaId)).toEqual(['char-a'])
+            expect(JSON.stringify(alerts.checkbox.mock.calls)).toContain(language.portableBackup.omittedRestoreData.excludedCharacters(2))
         }
         expect(()=>h.runtime.markPersistentDataDirty(1)).toThrow()
         expect(binding.resume).not.toHaveBeenCalled()

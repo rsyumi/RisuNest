@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Database } from '../storage/database.svelte'
-import { encodeRisuSaveLegacy } from '../storage/risuSave'
+import { encodeRisuSaveLegacy, RisuSaveType } from '../storage/risuSave'
+import { blockRisuSave } from '../storage/risuSave.testSupport'
 import { coldStorageHeader } from '../process/coldstorageData'
 import { changeLanguage, language } from 'src/lang'
 const f = vi.hoisted(() => ({
@@ -81,7 +82,10 @@ it('asks before replacing a library that holds a character, and declining keeps 
 })
 
 function serveBackup(database: object) {
-    const bytes = encodeRisuSaveLegacy(database)
+    serveBackupBytes(encodeRisuSaveLegacy(database))
+}
+
+function serveBackupBytes(bytes: Uint8Array) {
     f.fetch.mockImplementation(async (path: string) => path === '/hub/backup/list'
         ? Response.json(['1700000000000'])
         : new Response(bytes as BodyInit, { status: 200 }))
@@ -180,6 +184,27 @@ it.each([false, true])('imports account backup plugin values and reports a dangl
         expect(f.action).not.toHaveBeenCalled()
     } else {
         expect(f.action).toHaveBeenCalledWith(expect.objectContaining({ description: warnings.join('\n\n') }))
+    }
+})
+
+it.each([false, true])('names the chats an account backup leaves out, and keeps the library at a damaged character (%s)', async (damaged) => {
+    serveBackupBytes(await blockRisuSave(
+        [RisuSaveType.BOTPRESET, 'preset', [{ id: 'preset-1', name: 'Preset' }]],
+        [RisuSaveType.CHARACTER_WITH_CHAT, 'char-kept', { type: 'character', chaId: 'char-kept', name: 'Kept', chats: [] }],
+        [RisuSaveType.CHARACTER_WITH_CHAT, 'group', { type: 'group', chaId: 'group', name: 'Group', chats: [] }],
+        [RisuSaveType.CHAT, 'chat-char-gone-chat-1', { v: 1, chaId: 'char-gone', chatId: 'chat-1', chat: { id: 'chat-1', message: [] } }],
+        ...(damaged ? [[RisuSaveType.CHARACTER_WITHOUT_CHAT, 'char-gone', '{"chaId":'] as [RisuSaveType, string, unknown]] : []),
+    ))
+
+    await loadRisuAccountBackup()
+
+    if (damaged) {
+        expect(f.installed).toBeNull()
+        expect(f.error).toHaveBeenCalledExactlyOnceWith(language.accountBackupUnavailable)
+    } else {
+        const { data, excludedCharacters } = language.portableBackup.omittedRestoreData
+        expect(f.action).toHaveBeenCalledWith(expect.objectContaining({ description: [data(1), excludedCharacters(1)].join('\n\n') }))
+        expect(f.installed?.characters.map(({ chaId }) => chaId)).toEqual(['char-kept'])
     }
 })
 
