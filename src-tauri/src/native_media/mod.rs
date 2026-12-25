@@ -783,11 +783,23 @@ fn encode_inlay_image<'a>(
                 ColorType::L8 | ColorType::Rgb8 => decoded,
                 _ => DynamicImage::ImageRgb8(decoded.into_rgb8()),
             };
-            let mut value = Vec::new();
-            // JPEG holds no side over 65535 pixels.
-            if image.write_with_encoder(JpegEncoder::new_with_quality(&mut value, options.quality)).is_err() {
+            let value = if output_width.max(output_height) > jpegli_encoder::MAX_DIMENSION {
+                // Keep the previous encoder's wider u16 range for very long strips.
+                let mut value = Vec::new();
+                image.write_with_encoder(JpegEncoder::new_with_quality(&mut value, options.quality))
+                    .ok().map(|()| value)
+            } else {
+                let pixels = if image.color() == ColorType::L8 {
+                    jpegli_encoder::PixelFormat::Gray8
+                } else {
+                    jpegli_encoder::PixelFormat::Rgb8
+                };
+                jpegli_encoder::encode(image.as_bytes(), output_width, output_height, pixels,
+                    jpegli_encoder::EncodeOptions::new(options.quality)).ok()
+            };
+            let Some(value) = value else {
                 return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
-            }
+            };
             (value, ImageFormat::Jpeg)
         }
         // JPEG has no transparency, so a transparent image is stored as PNG.

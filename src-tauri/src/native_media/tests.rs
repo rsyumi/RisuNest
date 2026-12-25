@@ -1183,6 +1183,13 @@ fn jpeg_stores_opaque_images_at_the_chosen_quality_and_size() {
     assert_eq!((high.metadata.width, high.metadata.height), (Some(32), Some(16)));
     assert_eq!(image::load_from_memory(&high.data).unwrap().width(), 32);
     assert!(low.data.len() < high.data.len());
+
+    let strip = encoded_fixture(ImageFormat::Png, 65_501, 1);
+    let stored = encode_inlay_image("strip", &strip, "strip.png", Some(InlayEncodeOptions {
+        format: InlayEncodeFormat::Jpeg, ..Default::default()
+    })).unwrap();
+    assert_eq!(image::guess_format(&stored.data).unwrap(), ImageFormat::Jpeg);
+    assert_eq!(stored.metadata.width, Some(65_501));
 }
 
 #[test]

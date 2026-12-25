@@ -1,0 +1,11 @@
+[package]
+name = "jpegli-comparison"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+jpegli-encoder = { path = "../../crates/jpegli-encoder" }
+ssimulacra2 = { version = "0.5.1", default-features = false }
+webp = { version = "0.3.1", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "webp"] }

@@ -110,7 +110,7 @@ Download [RisuNest Sync v1.2.0](https://github.com/rsyumi/RisuNest/releases/tag/
 
 ## Building from Source
 
-Node.js 22.13 or later, pnpm, Rust, and Cargo are required. Android builds require the Android SDK/NDK (compile and target SDK 36, min SDK 24, NDK 28), while iOS builds require macOS and Xcode.
+Node.js 22.13 or later, pnpm, Rust, and Cargo are required. Native builds also require CMake 3.16 or later and a C++17 compiler for the [JPEG encoder](crates/jpegli-encoder/README.md). Android builds require Ninja and the Android SDK/NDK (compile and target SDK 36, min SDK 24, NDK 28), while iOS builds require macOS and Xcode.
 
 ```bash
 pnpm install
@@ -133,5 +133,7 @@ pnpm exec tauri ios build --target aarch64 --no-sign
 ## License
 
 RisuNest is distributed under the [GPL-3.0](LICENSE) license.
+
+This software is based in part on the work of the Independent JPEG Group. See the [JPEG encoder notices](public/licenses/jpegli.txt).
 
 The Terms of Service and Privacy Notice are available in [legal/TERMS.md](legal/TERMS.md) and [legal/PRIVACY.md](legal/PRIVACY.md).

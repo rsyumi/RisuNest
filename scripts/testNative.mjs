@@ -15,6 +15,7 @@ export const protocolManifests = [
 ]
 export const hostManifests = [
   'src-tauri/Cargo.toml',
+  'crates/jpegli-encoder/Cargo.toml',
   'server/sync/Cargo.toml',
   'server/manager/Cargo.toml',
   'server/manager/gui/src-tauri/Cargo.toml',

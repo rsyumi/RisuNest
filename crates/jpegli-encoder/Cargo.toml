@@ -1,0 +1,12 @@
+[package]
+name = "jpegli-encoder"
+version = "0.1.0"
+edition = "2021"
+publish = false
+links = "risunest_jpegli"
+
+[build-dependencies]
+cmake = "0.1.58"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
