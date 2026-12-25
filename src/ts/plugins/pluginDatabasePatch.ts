@@ -30,6 +30,8 @@ export interface PluginDatabasePatchSource {
 export interface PluginDatabasePatchPlan {
     units: PluginUnitMutation[]
     wholeMessages: PluginWholeMessageIntent[]
+    /** Whether the patch wrote only into single rows of the message list. */
+    writesRows(intent: PluginWholeMessageIntent): boolean
     /** The stored form of a message list: only the rows the patch wrote into, or the whole list. */
     messageRanges(intent: PluginWholeMessageIntent): ConversationMutation[]
     /** The indexes the operations use for a conversation. */
@@ -360,19 +362,23 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
         const key = JSON.stringify(['root', 'selectedPersona'])
         if (!units.some((unit) => unit.key === key)) units.push({ key, type: 'set', value: db.selectedPersona })
     }
+    const writtenRows = ({ characterId, conversationId, messages }: PluginWholeMessageIntent) => {
+        const key = conversationKey(characterId, conversationId)
+        return messages.length === (messageCounts.get(key) ?? 0) ? changedRows.get(key) : undefined
+    }
     return {
         units,
         wholeMessages,
+        writesRows: (intent) => writtenRows(intent) !== undefined,
         positionOf(characterId, conversationId) {
             const at = ids.get('characters')!.indexOf(characterId)
             return [at, chatIds[at].indexOf(conversationId)]
         },
-        messageRanges({ characterId, conversationId, messages }) {
-            const key = conversationKey(characterId, conversationId)
+        messageRanges(intent) {
+            const { characterId, conversationId, messages } = intent
             const target = { type: 'replace-range' as const, characterId, conversationId }
-            const rows = changedRows.get(key)
-            const count = messageCounts.get(key) ?? 0
-            if (!rows || messages.length !== count) return [{ ...target, start: 0, deleteCount: count, messages }]
+            const rows = writtenRows(intent)
+            if (!rows) return [{ ...target, start: 0, deleteCount: messageCounts.get(conversationKey(characterId, conversationId)) ?? 0, messages }]
             const ranges: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
             for (const row of [...rows].sort((a, b) => a - b)) {
                 const last = ranges.at(-1)

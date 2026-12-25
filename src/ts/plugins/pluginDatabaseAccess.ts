@@ -9,7 +9,7 @@ import { cloneConversationMetadata, ConversationSessionInactiveError } from '../
 import { applyGenerationConversationRanges, readGenerationConversation } from './generationConversationOwner'
 import { captureGenerationPublicWrite } from '../process/generationRequestPhase'
 import type { RisuPlugin } from "./plugins.svelte"
-import type { Chat, Database } from '../storage/database.svelte'
+import type { Chat, Database, Message } from '../storage/database.svelte'
 import type { ConversationViewportSource, PersistentConversationWindowReader } from '../conversationViewportSource'
 import type {
     CompleteConversationLease,
@@ -793,7 +793,9 @@ export function createPluginDatabaseAccess(
     }
     type Changes = ReturnType<typeof pluginUnitIntents>
     /** What a patch writes into a conversation, once it is known what that holds. False writes nothing. */
-    type FitPatch = (chat: Chat, phase: GenerationOutputPhase) => false | ReturnType<typeof repeatConversationPatch>
+    type FitPatch = (chat: Chat, phase: GenerationOutputPhase) => false | ReturnType<typeof repeatConversationPatch> & { list?: ListBesideReplies }
+    /** A message list with the newer text of the replies it is written beside, and where those are. */
+    interface ListBesideReplies { messages: Message[]; replies: Set<number> }
     /** Writes the changes of one conversation while a response is written to it. `attempt` runs in the save queue. */
     const createGeneratingWrite = (
         runtime: PersistentDataRuntime, target: SelectedConversationTarget, changes: Changes,
@@ -855,7 +857,7 @@ export function createPluginDatabaseAccess(
                 if (fitted === false) return false
                 const valueOf = ({ unit, field }: typeof metadataFields[number]) =>
                     fitted?.fields.has(field) ? fitted.fields.get(field) : unit.type === 'set' ? unit.value : undefined
-                const protectedRows = new Set<number>([phase.messageIndex])
+                const protectedRows = new Set<number>([phase.messageIndex, ...fitted?.list?.replies ?? []])
                 const recovery = shell.rerollRecovery
                 const reroll = whole && recovery ? alignRerollStart(chat.message, recovery) : recovery
                 if (whole && reroll?.phase === 'generating') {
@@ -869,7 +871,7 @@ export function createPluginDatabaseAccess(
                 const baseline = whole && getPluginMessageBaseline(whole.messages)
                 const positionView = source?.snapshot()
                 const plan = whole && !fitted?.rows && planGenerationSetterRanges(baseline,
-                    whole.messages, chat.message, protectedRows,
+                    fitted?.list?.messages ?? whole.messages, chat.message, protectedRows,
                     index => {
                         const key = (positionView?.positionKeyAt ?? positionView?.keyAt)?.(index)
                         const proof = baseline?.known.positionKeys?.get(index)
@@ -1965,6 +1967,44 @@ export function createPluginDatabaseAccess(
                 const write = hold ?? phase.holdWrite()
                 try { return write.scriptWait } finally { if (write !== hold) write.release() }
             }
+            /**
+             * The replies that were written during the call. What a list holds of one counts only when the reply was complete
+             * at the call and did not change since, and when the plugin did not pass back what it read before.
+             */
+            const replies: { target: SelectedConversationTarget; phase: GenerationOutputPhase; messageId?: string; text?: string; read?: number }[] = []
+            const noteReply = (target: SelectedConversationTarget | null, atCall = false) => {
+                const phase = target && getGenerationOutputPhase(target)
+                if (!phase || replies.some((reply) => reply.phase === phase)) return
+                const { messageId } = phase
+                replies.push({ target, phase, messageId, ...(atCall && phase.phase === 'processing' ? {
+                    text: phase.text, read: readBaselines.readMessageDigest(target.characterId, target.conversationId, messageId),
+                } : {}) })
+            }
+            noteReply(target, true)
+            const listBesideReplies = ({ characterId, conversationId, messages }: PluginWholeMessageIntent, now: Message[]): ListBesideReplies => {
+                const kept = new Set<number>(), current = new Map<string, { row: Message; read?: number; newer: boolean }>()
+                for (const { target, phase, messageId, text, read } of replies) {
+                    if (target.characterId !== characterId || target.conversationId !== conversationId || !phase.messageId) continue
+                    const index = now.findIndex(({ chatId }) => chatId === phase.messageId), row = now[index]
+                    if (!row) continue
+                    kept.add(index)
+                    const newer = row.data !== text || messageId !== phase.messageId
+                    for (const id of [phase.messageId, messageId]) if (id) current.set(id, { row, read, newer })
+                }
+                return {
+                    messages: current.size ? messages.map((message) => {
+                        const reply = current.get(message.chatId!)
+                        return reply && (reply.newer || pluginMessageDigest(message) === reply.read) ? reply.row : message
+                    }) : messages,
+                    replies: kept,
+                }
+            }
+            /** Also after a response ended, a list replaces the messages around its reply. */
+            const rangesBesideReplies = (intent: PluginWholeMessageIntent, now: Message[]): ConversationMutation[] | null => {
+                const { characterId, conversationId } = intent, list = listBesideReplies(intent, now)
+                return list.replies.size ? planGenerationSetterRanges(undefined, list.messages, now, list.replies).ranges.map(({ start, before, messages }) => (
+                    { type: 'replace-range', characterId, conversationId, start, deleteCount: before.length, messages })) : null
+            }
             let committed = false
             try {
                 if (turn.ready) await turn.ready
@@ -1981,10 +2021,14 @@ export function createPluginDatabaseAccess(
                     /** The selected conversation, once the patch is known to write to it. */
                     let written: SelectedConversationTarget | null = null
                     /** What the patch writes to the conversation of a response. The page holds that, so it is not part of the commit. */
-                    let live: { target: SelectedConversationTarget; changes: Changes; position: ReturnType<PluginDatabasePatchPlan['positionOf']>; planned: Chat; replyId?: string } | undefined
+                    let live: { target: SelectedConversationTarget; changes: Changes; position: ReturnType<PluginDatabasePatchPlan['positionOf']>; planned: Chat } | undefined
                     let liveWrite: ReturnType<typeof createGeneratingWrite> | undefined
                     let liveWritten = false
-                    const repeat = (now: Chat, replyIndex?: number) => repeatConversationPatch(operations, live!.position, live!.planned, now, dependencies.snapshot, replyIndex)
+                    const repeat = (now: Chat, replyIndex?: number) => {
+                        const [whole] = live!.changes.wholeMessages
+                        return { ...repeatConversationPatch(operations, live!.position, live!.planned, now, dependencies.snapshot, replyIndex),
+                            list: whole && listBesideReplies(whole, now.message) }
+                    }
                     try {
                         // The tests and the writes meet the same revision, after every earlier save.
                         await runtime.commitPreparedUnitIntent(reason, async (pinned) => {
@@ -2040,9 +2084,9 @@ export function createPluginDatabaseAccess(
                             if (changes.units.length || changes.wholeMessages.length) {
                                 if (admission) {
                                     const position = plan.positionOf(admission.target.characterId, admission.target.conversationId)
-                                    const replyId = getGenerationOutputPhase(admission.target)?.messageId
+                                    noteReply(admission.target)
                                     const planned = await admission.chat
-                                    live = { target: admission.target, changes, position, planned, replyId }
+                                    live = { target: admission.target, changes, position, planned }
                                     units = units.filter((unit) => !changes.units.includes(unit))
                                     messages = messages.filter((intent) => !changes.wholeMessages.includes(intent))
                                     if (!units.length && !messages.length) {
@@ -2060,7 +2104,14 @@ export function createPluginDatabaseAccess(
                                     publicWrite?.prepare(selected!)
                                 }
                             }
-                            return { unitMutations: units, conversations: messages.flatMap((intent) => plan.messageRanges(intent)) }
+                            const conversations: ConversationMutation[] = []
+                            for (const intent of messages) {
+                                const { characterId, conversationId } = intent
+                                const stored = !plan.writesRows(intent) && replies.some(({ target }) => target.characterId === characterId && target.conversationId === conversationId)
+                                    ? await reader.readConversation(characterId, conversationId) : null
+                                conversations.push(...stored && rangesBesideReplies(intent, stored.value.message) || plan.messageRanges(intent))
+                            }
+                            return { unitMutations: units, conversations }
                         }, undefined, undefined, {
                             projectionObserver: publicWrite ?? undefined,
                             check: {
@@ -2098,7 +2149,7 @@ export function createPluginDatabaseAccess(
                     }
                     if (!live) return
                     // The other writes are stored, so what is left no longer depends on the tests or on the call.
-                    const { target: generating, changes, replyId } = live
+                    const { target: generating, changes } = live
                     const assertLibrary = () => dependencies.assertPersistentMutationAllowed(authorityEpoch)
                     for (;;) {
                         const phase = getGenerationOutputPhase(generating)
@@ -2113,18 +2164,14 @@ export function createPluginDatabaseAccess(
                                 if (!found) return null
                                 const { rows, fields } = repeat(found.value)
                                 const place = { type: 'replace-range' as const, characterId: generating.characterId, conversationId: generating.conversationId }
-                                // As while it was written, a list replaces the messages around the reply.
-                                const reply = replyId && found.value.message.find(({ chatId }) => chatId === replyId)
                                 return {
                                     unitMutations: changes.units.map((unit) => {
                                         const field = (JSON.parse(unit.key) as string[])[3]
                                         return unit.type === 'set' && fields.has(field) ? { ...unit, value: fields.get(field) } : unit
                                     }),
                                     conversations: rows ? [...rows].map(([start, message]) => ({ ...place, start, deleteCount: 1, messages: [message] }))
-                                        : changes.wholeMessages.map(({ messages }) => ({
-                                            ...place, start: 0, deleteCount: found.value.message.length,
-                                            messages: reply ? messages.map((message) => message.chatId === replyId ? reply : message) : messages,
-                                        })),
+                                        : changes.wholeMessages.flatMap((intent) => rangesBesideReplies(intent, found.value.message) ??
+                                            [{ ...place, start: 0, deleteCount: found.value.message.length, messages: intent.messages }]),
                                 }
                             }, undefined, undefined, {
                                 check: {

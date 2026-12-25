@@ -481,9 +481,10 @@ describe('patchDatabase while a reply is written', () => {
     async function openReply(windowed = false) {
         const library = await openLibrary(windowed)
         const { runtime } = library, session = runtime.getActiveConversationSession()!, observer = vi.fn() as never
+        const reply = { messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true, snapshot: () => getDatabase().characters[0].chats[0].message[2] }
         const open = () => {
             const opened = openGenerationOutputPhase({ characterId: 'open', conversationId: 'open-1' }, 'streaming',
-                () => ({ messageId: 'open-1-2', absoluteIndex: 2, isOwned: () => true }) as never, () => true, observer)
+                () => reply as never, () => true, observer)
             onTestFinished(() => opened.close())
             return opened
         }
@@ -510,7 +511,7 @@ describe('patchDatabase while a reply is written', () => {
                 return result
             }, ...rest))
         }
-        return { ...library, session, open, phase, runScript, live, write, saveElsewhere }
+        return { ...library, session, reply, open, phase, runScript, live, write, saveElsewhere }
     }
 
     it('is not tested against its own write when another writer moves the library on', async () => {
@@ -544,6 +545,76 @@ describe('patchDatabase while a reply is written', () => {
         const list = [{ role: 'user', data: 'patched', chatId: 'new' }, rows('open-1')[2]]
         await patch(replace(['characters', 0, 'chats', 0, 'message'], list), replace(['characters', 0, 'desc'], 'patched'))
         expect(characterOf(await saved(), 'open').chats[0].message).toEqual([list[0], { ...list[1], data: 'complete reply' }])
+    })
+
+    describe.each(['before the patch reaches the save queue', 'after the other writes', 'after the patch'] as const)('when the reply ends %s', (end) => {
+        it.each([
+            ['leaves the reply out', false, null, 'complete reply'],
+            ['has a part of its text', false, 'open', 'complete reply'],
+            ['has the text it had while a script changed it', true, 'open-1 2', 'complete reply'],
+            ['is newer than its last text', true, 'edited reply', 'edited reply'],
+        ] as const)('keeps the reply, or takes its edit, from a message list that %s', async (_, complete, listed, expected) => {
+            const { patch, phase, runtime, write, saved, store, live } = await openReply()
+            if (complete) {
+                await phase.endStream()
+                if (expected !== 'complete reply') write(2, 'last text')
+                await runtime.flushPendingDataLocally('last-text')
+            }
+            const finish = () => {
+                if (expected === 'complete reply') write(2, 'complete reply')
+                if (!end.includes('after the patch')) phase.loseOutput()
+            }
+            const commit = store.commit.bind(store)
+            if (end.includes('other writes')) vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+                const result = await commit(input)
+                finish()
+                return result
+            })
+            // The list drops the second message, edits the first and adds one.
+            const [first, , reply] = rows('open-1'), added = { role: 'user', data: 'added', chatId: 'added' }
+            const list = [{ ...first, data: 'edited' }, ...(listed === null ? [] : [{ ...reply, data: listed }]), added]
+            const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], list),
+                ...(end.includes('other writes') ? [replace(['characters', 0, 'desc'], 'patched')] : []))
+            if (!end.includes('other writes')) finish()
+            await patched
+            expect(live()).toEqual(listed === null ? ['edited', 'added', expected] : ['edited', expected, 'added'])
+            expect(characterOf(await saved(), 'open').chats[0].message.map(({ data }) => data)).toEqual(live())
+        })
+    })
+
+    it('keeps a reply that started after the call and ended after the other writes', async () => {
+        const { patch, open, phase, live, store } = await openReply()
+        phase.loseOutput()
+        const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], rows('open-1', 1)), replace(['characters', 0, 'desc'], 'patched'))
+        const next = open(), commit = store.commit.bind(store)
+        vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            const result = await commit(input)
+            next.loseOutput()
+            return result
+        })
+        await patched
+        expect(live()).toEqual(['open-1 0', 'open-1 2'])
+    })
+
+    it.each([false, true])('takes the text of a finished reply from a message list only when the plugin wrote it (%s)', async (edits) => {
+        const { access, context, patch, phase, write, live } = await openReply()
+        const { message: list } = (await access.getChatFromIndex(0, 0, context))!
+        write(2, 'complete reply')
+        await phase.endStream()
+        if (edits) list[2].data = 'by the plugin'
+        await patch(replace(['characters', 0, 'chats', 0, 'message'], [{ ...list[0], data: 'edited' }, list[1], list[2]]))
+        expect(live()).toEqual(['edited', 'open-1 1', edits ? 'by the plugin' : 'complete reply'])
+    })
+
+    it.each([false, true])('keeps the continued reply that got another ID from a message list (reply ends first: %s)', async (ends) => {
+        const { patch, phase, session, reply, live } = await openReply()
+        await phase.endStream()
+        const patched = patch(replace(['characters', 0, 'chats', 0, 'message'], [{ ...rows('open-1')[0], data: 'edited' }, rows('open-1')[2]]))
+        session.edit(session.locate(2), { role: 'char', data: 'open-1 2 continued', chatId: 'continued' })
+        reply.messageId = 'continued'
+        if (ends) phase.loseOutput()
+        await patched
+        expect(live()).toEqual(['edited', 'open-1 2 continued'])
     })
 
     it.each<[string, string, string, number | null]>([

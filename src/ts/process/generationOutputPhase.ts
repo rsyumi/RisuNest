@@ -19,8 +19,11 @@ export interface GenerationOutputWrite {
 
 export interface GenerationOutputPhase {
     readonly phase: 'streaming' | 'processing'
+    /** The ID of the reply, which a continued one can change. After the response ended, the last one. */
     readonly messageId: string | undefined
     readonly messageIndex: number
+    /** The text of the reply as it is now. */
+    readonly text: string | undefined
     readonly scriptRunning: boolean
     readonly acceptCommit: ConversationCommitObserver
     loseOutput(): void
@@ -87,6 +90,7 @@ export function openGenerationOutputPhase(
     const streamingPatches = new Set<Promise<void>>()
     let intervalOpen = false
     let closing = false
+    let lastMessageId: string | undefined
 
     const updateWait = () => {
         wakeScriptWaiters?.()
@@ -115,11 +119,12 @@ export function openGenerationOutputPhase(
     const state: GenerationOutputPhase = {
         get phase() { return phase },
         get scriptRunning() { return phase === 'processing' && invocations > 0 && !closing },
-        get messageId() { return output()?.messageId },
+        get messageId() { return lifetime.signal.aborted ? lastMessageId : output()?.messageId },
         get messageIndex() {
             const reply = output()
             return reply?.isOwned() ? reply.absoluteIndex : -1
         },
+        get text() { return output()?.snapshot()?.data },
         acceptCommit,
         loseOutput() {
             if (lifetime.signal.aborted) return
@@ -139,6 +144,7 @@ export function openGenerationOutputPhase(
     }
     const onAbort = () => stop(generationSignal?.reason)
     const stop = (reason: unknown = new ConversationSessionInactiveError()) => {
+        lastMessageId = state.messageId
         closing = true
         intervalOpen = false
         updateWait()

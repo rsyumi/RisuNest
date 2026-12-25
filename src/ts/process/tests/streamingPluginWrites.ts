@@ -106,7 +106,7 @@ export async function whileStreaming(
 
 export const setterCases = [
     'earlier message', 'note only', 'copy predating reply', 'unread copy predating user message', 'character conversation', 'character field',
-    'unread character conversation', 'database', 'unread database', 'database lite', 'insert', 'delete', 'reorder', 'move reply', 'reply fields', 'legacy row', 'patch', 'database patch', 'deleted target',
+    'unread character conversation', 'database', 'unread database', 'database lite', 'insert', 'delete', 'reorder', 'move reply', 'reply fields', 'legacy row', 'patch', 'database patch', 'database patch list', 'deleted target',
 ] as const
 export type SetterCase = typeof setterCases[number]
 
@@ -149,6 +149,13 @@ export async function checkStreamingWrite(fixture: OutputFixture, edit: SetterCa
                 { op: 'replace', path: [...chat, 'note'], value: marker },
                 { op: 'replace', path: ['characters', 0, 'desc'], value: marker },
             ], { allowedKeys: ['characters'], readOnlyPaths: [] }, call)
+            first.data = marker
+        } else if (edit === 'database patch list') {
+            const { message } = (await access.getChatFromIndex(0, 0, call))!
+            message[0].data = marker
+            // The plugin read the list before the last chunk.
+            message.at(-1)!.data = partialText.slice(0, 1)
+            await access.patchDatabase([{ op: 'replace', path: ['characters', 0, 'chats', 0, 'message'], value: message }], { allowedKeys: ['characters'], readOnlyPaths: [] }, call)
             first.data = marker
         } else if (edit === 'database' || edit === 'unread database' || edit === 'database lite') {
             const snapshot = unreadCharacter ? { characters: [unreadCharacter] }
