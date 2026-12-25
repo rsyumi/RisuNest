@@ -1669,7 +1669,8 @@
 
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
-        if (heldPlace) holdPlace(heldPlace)
+        // A reply that is drawn again and again has its height already.
+        if (heldPlace && elements.some((element) => element.dataset.chatHeightPending === 'true')) holdPlace(heldPlace)
         const anchor = initialLatestFollow || currentPendingJump() ? null : screenAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
@@ -2374,7 +2375,7 @@
         for (;;) {
             const source = activeViewportSource
             const generation = navigationGeneration
-            const isCurrent = () => isOpen() && generation === navigationGeneration
+            const isCurrent = () => isOpen() && pendingReturn === thisReturn && generation === navigationGeneration
             await domSettled()
             const index = isCurrent() ? await locate() : null
             if (isCurrent()) {

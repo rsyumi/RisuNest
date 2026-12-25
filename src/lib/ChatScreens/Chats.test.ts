@@ -2706,6 +2706,14 @@ describe('Chats imperative mount lifecycle', () => {
             await vi.waitFor(() => expect(shows(36)).toBe(true))
         })
 
+        test('is given up when the user scrolls during the lookup of its message', async () => {
+            await open()
+            target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+            found(0)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            expect(shows(35)).toBe(false)
+        })
+
         test.each<[string, () => unknown]>([
             ['the user scrolled', () => target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))],
             ['another jump was made', () => chat().jumpTo(120)],
@@ -2811,11 +2819,34 @@ describe('Chats imperative mount lifecycle', () => {
             expect(offset()).toBe(place)
         })
 
-        test('gives way to a scroll of the user', async () => {
-            const { scrollParent, scroll, place, offset } = await reopen()
-            scrollParent.dispatchEvent(new Event('touchmove'))
+        test.each<[string, (row: HTMLElement) => unknown]>([
+            ['a scroll of the user', (row) => row.dispatchEvent(new Event('touchmove', { bubbles: true }))],
+            ['a field that takes the focus', (row) => row.appendChild(document.createElement('textarea')).focus()],
+        ])('gives way to %s', async (_name, act) => {
+            const { row, scroll, place, offset } = await reopen()
+            act(row(100)!)
             await scroll(-300)
             expect(offset()).toBe(place + 300)
+        })
+
+        test('gives way to a later scroll while a reply is written', async () => {
+            const { settle, scroll, offset } = await reopen()
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            const chat = mounted as HarnessInstance
+            chat.setStreaming(true)
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            onTestFinished(() => { vi.useRealTimers() })
+            await chat.jumpTo(100)
+            for (let part = 0; part < 3; part++) {
+                vi.advanceTimersByTime(900)
+                chat.updateMessage(199, `reply ${part}`)
+                await domSettled()
+                await nextFrame()
+            }
+            expect(offset()).toBe(0)
+            await scroll(-300)
+            expect(offset()).toBe(300)
         })
 
         test('stays when an older position comes back, until the rows are at rest', async () => {
