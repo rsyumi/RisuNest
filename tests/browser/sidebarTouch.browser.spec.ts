@@ -34,12 +34,13 @@ async function press(page: Page, hold: number, source: Locator | Point) {
     }
 }
 
-async function move(page: Page, hold: number, source: string | Locator, target: string | Locator) {
+async function move(page: Page, hold: number, source: string | Locator, target: string | Locator, rest = 0) {
     const locate = (spot: string | Locator) => typeof spot === 'string' ? page.getByRole('button', { name: spot, exact: true }) : spot
     const from = await centre(locate(source))
     const to = await centre(locate(target))
     const finger = await press(page, hold, from)
     await finger.to({ x: from.x, y: to.y })
+    await page.waitForTimeout(rest)
     await finger.release()
 }
 
@@ -52,7 +53,8 @@ test('tap, early swipe and held drag coexist with the iOS polyfill', { tag: '@cd
     await page.getByRole('button', { name: 'Reset sidebar' }).tap()
     const list = page.locator('#touch-sidebar')
     await list.evaluate(list => list.addEventListener('scrollend', () => list.setAttribute('data-scroll-ended', ''), { once: true }))
-    await move(page, 50, 'Bot 4', 'Bot 1')
+    // The finger rests before it leaves, so the list stops with it. The headless browser never ends a list that is thrown.
+    await move(page, 50, 'Bot 4', 'Bot 1', 150)
     await expect(page.getByText('sidebar-scrolled', { exact: true })).toBeVisible()
     await expect(page.getByText('sidebar-drops:0', { exact: true })).toBeVisible()
     await expect(page.getByText('sidebar-clicks:0', { exact: true })).toBeVisible()
