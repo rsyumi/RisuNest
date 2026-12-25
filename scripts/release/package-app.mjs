@@ -47,6 +47,15 @@ function unique(directory, predicate, label) {
   return matches[0];
 }
 
+/**
+ * The app executable an extracted NSIS installer installs. The installer also unpacks a copy into its
+ * own temporary $PLUGINSDIR, which it runs to check the data folder before it installs anything.
+ */
+export function installedNsisExecutable(stage) {
+  const installed = (path) => relative(stage, path).split(/[\\/]/)[0] !== "$PLUGINSDIR";
+  return unique(stage, (path) => basename(path).toLowerCase() === "risunest.exe" && installed(path), "installed NSIS app executable");
+}
+
 export function validateIosArchiveEntries(entries) {
   if (!Array.isArray(entries) || entries.length === 0) throw new Error("IPA is empty.");
   const seen = new Set();
@@ -278,7 +287,7 @@ function desktopAssets({ os, arch, bundleDirectory, binary, output, releaseInput
       const installer = unique(bundleDirectory, (path) => path.endsWith("-setup.exe"), "NSIS installer");
       const installerStage = mkdtempSync(join(output, ".nsis-proof-"));
       run("7z", ["x", "-y", `-o${installerStage}`, installer]);
-      const installedBinary = unique(installerStage, (path) => basename(path).toLowerCase() === "risunest.exe", "installed NSIS app executable");
+      const installedBinary = installedNsisExecutable(installerStage);
       assertBinaryArchitecture(installedBinary, arch, "pe");
       assertBundleSelection(installedBinary, "NSS");
       const installedProof = join(output, "nsis-app-proof.exe");

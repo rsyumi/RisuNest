@@ -15,6 +15,7 @@ import {
   assertMacBundleMetadata,
   assertMacAdHocSignature,
   inspectMacAppRoot,
+  installedNsisExecutable,
   validateIosArchiveEntries,
 } from "../../scripts/release/package-app.mjs";
 import { APP_IDENTIFIER, SYNC_IDENTIFIER, assertAppIdentifier, assertNoIdentifierOverride, assertSyncIdentifier, mergeTauriConfig, releaseTauriConfig } from "../../scripts/release/tauri-config.mjs";
@@ -29,6 +30,19 @@ function pe(machine) {
   bytes.writeUInt16LE(machine, 68);
   return bytes;
 }
+
+test("the NSIS app proof is the installed executable, not the installer's own copy", (t) => {
+  const stage = mkdtempSync(join(tmpdir(), "risunest-nsis-proof-"));
+  t.after(() => rmSync(stage, { recursive: true, force: true }));
+  mkdirSync(join(stage, "$PLUGINSDIR"));
+  writeFileSync(join(stage, "$PLUGINSDIR", "RisuNest.exe"), "check");
+  assert.throws(() => installedNsisExecutable(stage), /found 0/);
+  writeFileSync(join(stage, "RisuNest.exe"), "installed");
+  assert.equal(installedNsisExecutable(stage), join(stage, "RisuNest.exe"));
+  mkdirSync(join(stage, "nested"));
+  writeFileSync(join(stage, "nested", "RisuNest.exe"), "second");
+  assert.throws(() => installedNsisExecutable(stage), /found 2/);
+});
 
 function elf(machine) {
   const bytes = Buffer.alloc(64);
