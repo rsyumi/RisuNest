@@ -586,8 +586,16 @@ mod platform {
         )
     }
 
+    /// Lets one call at a time reach the Secret Service. gnome-keyring aborts when a request
+    /// overtakes the registration of its connection, which connections made together can cause.
+    fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+        static CALLS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(super) fn select_backend() -> Result<Backend> {
         use dbus::blocking::Connection;
+        let _call = exclusive();
         // Avoid D-Bus X11 autolaunch on machines with no session bus.
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none()
             && std::env::var_os("XDG_RUNTIME_DIR")
@@ -756,6 +764,7 @@ mod platform {
     }
 
     pub fn write_new(_: &Path, purpose: Purpose, id: &str, bytes: &[u8]) -> Result<()> {
+        let _call = exclusive();
         match entry(purpose, id)?.get_secret() {
             Ok(_) => return Err(unavailable()),
             Err(keyring::Error::NoEntry) => {}
@@ -767,10 +776,12 @@ mod platform {
     }
 
     pub fn read(_: &Path, purpose: Purpose, id: &str) -> Result<Vec<u8>> {
+        let _call = exclusive();
         entry(purpose, id)?.get_secret().map_err(read_error)
     }
 
     pub fn replace(_: &Path, purpose: Purpose, id: &str, bytes: &[u8]) -> Result<()> {
+        let _call = exclusive();
         entry(purpose, id)?.get_secret().map_err(read_error)?;
         entry(purpose, id)?
             .set_secret(bytes)
@@ -778,6 +789,7 @@ mod platform {
     }
 
     pub fn remove(_: &Path, purpose: Purpose, id: &str) -> Result<()> {
+        let _call = exclusive();
         match entry(purpose, id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(failed("remove", error)),
