@@ -2625,6 +2625,102 @@ describe('Chats imperative mount lifecycle', () => {
         await vi.waitFor(() => expect(probeElements(target).find((row) => row.dataset.message === 'message-35')?.dataset.index).toBe('36'))
     })
 
+    describe('place of a chat that opens again', () => {
+        const place = -18
+        const heights = new Map<number, number>()
+
+        /** Opens a chat at a saved place, in a list laid out from its end. Only the row of the place has its height already. */
+        async function reopen() {
+            heights.clear()
+            const top = (element: HTMLElement) => {
+                let end = 500
+                for (const sibling of [...element.parentElement!.children] as HTMLElement[]) {
+                    end -= height(sibling)
+                    if (sibling === element) break
+                }
+                return end - scrollParent.scrollTop
+            }
+            const height = (element: HTMLElement) => parseFloat(element.style.height || element.style.minHeight) ||
+                (heights.get(Number(element.dataset.chatIndex)) ?? 100)
+            vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+                if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
+                if (!this.dataset.chatGap && !this.dataset.chatRenderKey) return { top: 0, bottom: 0, height: 0 } as DOMRect
+                return { top: top(this), bottom: top(this) + height(this), height: height(this) } as DOMRect
+            })
+            // iOS keeps the view in place itself when rows below it change their height, and adds a relative scroll to that.
+            let laidOut = 0
+            const move = (to: () => number) => {
+                scrollParent.scrollTop = to()
+                laidOut = contentHeight()
+            }
+            const contentHeight = () => [...target.querySelectorAll<HTMLElement>('[data-chat-gap], [data-chat-render-key]')].reduce((sum, element) => sum + height(element), 0)
+            vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) { move(() => scrollParent.scrollTop + top(this)) })
+            chatMountProbe.holdDisplay = true
+            const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+            const character = makeCharacter(messages)
+            chatScreenState.writeAnchor({ characterId: character.chaId, conversationId: character.chats[0].id! },
+                { index: 100, messageId: messages[100].chatId, relativeOffset: place, latest: false })
+            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: character } })
+            const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+            scrollParent.scrollBy = ({ top = 0 }: ScrollToOptions = {}) => move(() => scrollParent.scrollTop + top + laidOut - contentHeight())
+            scrollParent.scrollTo = ({ top = 0 }: ScrollToOptions = {}) => move(() => top)
+            const row = (index: number) => target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)
+            const settle = (wanted: (index: number) => boolean, done: () => boolean) => vi.waitFor(() => {
+                for (const { index, instanceId } of chatMountProbe.mounts) if (wanted(index)) chatMountProbe.pendingDisplays.get(instanceId)?.()
+                expect(done()).toBe(true)
+            })
+            // The rows at the end of the chat are prepared before it goes to the place.
+            await settle(index => index === 100 || index > 190, () => row(100) !== null && !row(100)!.dataset.chatHeightPending)
+            await vi.waitFor(() => expect(top(row(100)!)).toBe(place))
+            const scroll = async (by: number) => {
+                scrollParent.scrollTop += by
+                scrollParent.dispatchEvent(new Event('scroll'))
+                await nextFrame()
+            }
+            return { scrollParent, row, settle, scroll, offset: () => top(row(100)!) }
+        }
+
+        const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+        test('stays when the rows below get their heights', async () => {
+            const { row, settle, offset } = await reopen()
+            expect(row(101)!.dataset.chatHeightPending).toBe('true')
+            await settle(index => index > 100, () => !row(101)!.dataset.chatHeightPending && !row(102)!.dataset.chatHeightPending)
+            expect(offset()).toBe(place)
+            // The content of a row that has its height grows once more.
+            heights.set(101, 180)
+            TestResizeObserver.instances[0].emit(row(101)!, 180)
+            expect(offset()).toBe(place)
+        })
+
+        test('gives way to a scroll of the user', async () => {
+            const { scrollParent, scroll, offset } = await reopen()
+            scrollParent.dispatchEvent(new Event('touchmove'))
+            await scroll(-300)
+            expect(offset()).toBe(place + 300)
+        })
+
+        test('stays when an older position comes back, until the rows are at rest', async () => {
+            const { row, settle, scroll, offset } = await reopen()
+            await settle(index => index > 101, () => !row(102)!.dataset.chatHeightPending && row(101)!.querySelector('[data-chat-probe]') !== null)
+            expect(row(101)!.dataset.chatHeightPending).toBe('true')
+            // The place is held anew with every row that gets its height.
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            onTestFinished(() => { vi.useRealTimers() })
+            chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.findLast(({ index }) => index === 101)!.instanceId)!()
+            await nextFrame()
+            expect(row(101)!.dataset.chatHeightPending).toBeUndefined()
+            await scroll(-300)
+            expect(offset()).toBe(place)
+            vi.advanceTimersByTime(1_000)
+            ;(mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            expect(offset()).toBe(place)
+            await scroll(-300)
+            expect(offset()).toBe(place + 300)
+        })
+    })
+
     test.each(['editor', 'media'] as const)(
         'moves a retained %s row to its new index when an earlier message is deleted',
         async (retention) => {
