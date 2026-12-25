@@ -916,6 +916,14 @@
             : viewportAnchor
     }
 
+    /** The place on the screen before the rows change. */
+    function screenAnchor(): ChatViewportAnchor | null {
+        const anchor = captureDomAnchor()
+        // A scroll whose event is still to come. A correction would take over its position, and the event would tell nothing.
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) viewportAnchor = anchor
+        return anchor
+    }
+
     function correctDomAnchor(anchor: ChatViewportAnchor | null): void {
         if (initialLatestFollow || currentPendingJump()) return
         if (!anchor || !scrollContainer) return
@@ -1006,6 +1014,7 @@
         if (initialLatestFollow) initialLatestMessageCount = messageCount
         syncIdentityRegistration(scope, reloadPointerMap)
         const keySource = viewportKeySource(scope, sourceSnapshot)
+        if (scrollContainer && scrollContainer.scrollTop !== lastScrollTop) screenAnchor()
         const preservedAnchor =
             initialLatestFollow || jump
                 ? null
@@ -1610,7 +1619,7 @@
 
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
-        const anchor = initialLatestFollow || currentPendingJump() ? null : captureDomAnchor()
+        const anchor = initialLatestFollow || currentPendingJump() ? null : screenAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = element.getBoundingClientRect()
@@ -1951,6 +1960,7 @@
         }
         for (const { previousKey, nextKey } of remapped) {
             if (previousKey === nextKey) continue
+            settleRowMountWaiters(previousKey, false)
             moveKeyedEntry(mountedElements, previousKey, nextKey)
             moveKeyedEntry(mountInstances, previousKey, nextKey)
             moveKeyedEntry(renderSignatures, previousKey, nextKey)
@@ -3078,6 +3088,17 @@
         )
     }
 
+    /** A commit gave the rows new keys while the jump waited. The next round makes sure that its message is still there. */
+    function followsCommit(jump: NonNullable<typeof pendingJump>, latest = false): boolean {
+        const snapshot = currentSourceSnapshot()
+        if (currentPendingJump() !== jump || isPendingJumpSourceCurrent(jump) ||
+            snapshot?.sourceToken !== jump.sourceSnapshot?.sourceToken ||
+            snapshot?.totalMessages !== jump.sourceSnapshot?.totalMessages) return false
+        jump.sourceSnapshot = null
+        if (latest) jump.message = null
+        return true
+    }
+
     export async function jumpTo(
         index: number,
         options: ChatViewportJumpOptions = {},
@@ -3171,17 +3192,11 @@
                 })
                 if (!result?.jumpAccepted) return false
                 const rowMounted = await waitForRowMount(key, generation)
+                if (rowMounted && currentPendingJump() === jump) await waitForLayout()
                 if (currentPendingJump() === jump && generation !== jump.generation)
                     continue
+                if (followsCommit(jump, options.latest)) continue
                 if (!rowMounted || currentPendingJump() !== jump || generation !== navigationGeneration || scope !== currentChatScope()) return false
-                await waitForLayout()
-                if (currentPendingJump() === jump && generation !== jump.generation)
-                    continue
-                if (
-                    generation !== navigationGeneration ||
-                    scope !== currentChatScope()
-                )
-                    return false
                 if (!isPendingJumpSourceCurrent(jump)) return false
                 if (
                     jump.message &&
@@ -3225,7 +3240,7 @@
         endRowReleaseHold()
         const totalMessages = currentMessageCount()
         if (totalMessages > 0) {
-            await jumpTo(totalMessages - 1)
+            await jumpTo(totalMessages - 1, { latest: true })
             return
         }
         const scope = currentChatScope()
@@ -3294,7 +3309,7 @@
         hasNewUnreadMessage = false
         const totalMessages = currentMessageCount()
         const placed = totalMessages > 0
-            ? await jumpTo(totalMessages - 1)
+            ? await jumpTo(totalMessages - 1, { latest: true })
             : await jumpToConversationStartRow()
         if (!placed || !scrollContainer) return placed
         suppressScroll = true

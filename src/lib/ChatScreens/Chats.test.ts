@@ -252,6 +252,22 @@ function makePersistentViewportSource(messages: readonly Message[]) {
     })
 }
 
+/** A source that reads the given rows anew after every commit. */
+function makeAdoptingViewportSource(owner: character, rows: Message[]) {
+    let revision = 1
+    const source = new PersistentConversationViewportSource({
+        reader: {
+            readConversationWindow: async ({ characterId, conversationId, startIndex, limit }) => ({ revision, value: {
+                characterId, conversationId, startIndex, endIndex: Math.min(rows.length, startIndex + limit),
+                totalMessages: rows.length, messages: rows.slice(startIndex, startIndex + limit),
+                hasMoreBefore: startIndex > 0, hasMoreAfter: startIndex + limit < rows.length,
+            } }),
+        },
+        characterId: owner.chaId, conversationId: owner.chats[0].id!, revision, totalMessages: rows.length, rowBudget: 64,
+    })
+    return { source, adopt: () => source.installProjection(++revision, rows.length, true) }
+}
+
 function deferred<T>() {
     let resolve!: (value: T) => void
     let reject!: (reason: unknown) => void
@@ -307,7 +323,7 @@ function boundedProjection(
 // The production resolver over resident rows, recording each row's latest projection.
 function residentRowParserResolver(
     messages: readonly Message[],
-    source: ReturnType<typeof makePersistentViewportSource>,
+    source: ConversationViewportSource,
     currentCharacter: character,
     onPrepare: () => void = () => {},
 ) {
@@ -905,6 +921,59 @@ describe('Chats imperative mount lifecycle', () => {
         expect(anchor.getBoundingClientRect().top).toBe(offset)
     })
 
+    // The row reserves an estimated height until then, so a jump to it would end at the wrong place.
+    test.each([
+        ['same', 'message', 'before'], ['same', 'message', 'during'], ['same', 'latest', 'during'], ['replaced', 'latest', 'during'],
+    ])('jumps to the %s %s once it is drawn when a commit gives the rows new keys %s the jump', async (kind, jumpKind, rotated) => {
+        const rows = [makeMessage(0), makeMessage(1)]
+        const owner = makeCharacter([...rows])
+        const { source, adopt } = makeAdoptingViewportSource(owner, rows)
+        onTestFinished(async () => {
+            if (mounted) await unmount(mounted)
+            mounted = undefined
+            source.dispose()
+        })
+        mounted = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner, initialViewportSource: source, parserProjectionResolver: residentRowParserResolver(rows, source, owner),
+        } })
+        await vi.waitFor(() => expect(probeElements(target)).toHaveLength(2))
+        const row = () => target.querySelector<HTMLElement>('[data-chat-index="2"]')!
+        const jumps: string[] = []
+        vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+            jumps.push(`${this.dataset.chatIndex} pending=${this.dataset.chatHeightPending}`)
+        })
+        chatMountProbe.holdDisplay = true
+        rows.push(makeMessage(2, { chatId: 'reply' }))
+        adopt()
+        const settle = (all: boolean) => {
+            for (const { index, instanceId } of chatMountProbe.mounts) if (all || index !== 2) chatMountProbe.pendingDisplays.get(instanceId)?.()
+        }
+        await vi.waitFor(() => {
+            settle(false)
+            expect(row().querySelector('[data-chat-probe]')).not.toBeNull()
+        })
+        const rotate = async () => {
+            const key = row().dataset.chatRenderKey
+            if (kind === 'replaced') rows[2] = makeMessage(2, { chatId: 'candidate' })
+            adopt()
+            await vi.waitFor(() => expect(row().dataset.chatRenderKey).not.toBe(key))
+        }
+        if (rotated === 'before') await rotate()
+        const jump = jumpKind === 'latest' ? (mounted as HarnessInstance).jumpToLatestMessage() : (mounted as HarnessInstance).jumpTo(2)
+        if (rotated === 'during') {
+            await new Promise((resolve) => setTimeout(resolve, 20))
+            await rotate()
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(jumps).toEqual([])
+        await vi.waitFor(() => {
+            settle(true)
+            expect(row().dataset.chatHeightPending).toBeUndefined()
+        })
+        await jump
+        expect(jumps).toEqual(['2 pending=undefined'])
+    })
+
     describe('height changes during browser-driven scrolls', () => {
         const growth = 3_000
 
@@ -949,6 +1018,24 @@ describe('Chats imperative mount lifecycle', () => {
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+        // The correction takes over the position of a scroll before the event of that scroll comes.
+        test.each(['released', 'drawn'])('keeps the place of a scroll whose event comes after rows were %s', async (change) => {
+            const { anchor, settleGrowing, scrollParent, scrollTo } = await mountWithPendingRow()
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
+            scrollTo(-10)
+            scrollParent.scrollTop = -300
+            const offset = anchor.getBoundingClientRect().top
+            if (change === 'released') settleGrowing()
+            else (mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            await nextFrame()
+            ;(mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset)
+        })
 
         test.each([
             { input: 'wheel', size: growth, shifted: true, corrected: true },
