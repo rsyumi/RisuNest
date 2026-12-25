@@ -227,10 +227,11 @@ function makeMetadataOnlyCharacter(): character {
     return { ...makeCharacter([]), chats: [conversation] } as character
 }
 
-function makePersistentViewportSource(messages: readonly Message[]) {
+function makePersistentViewportSource(messages: readonly Message[], beforeRead?: () => Promise<void>) {
     return new EditableViewportFixture({
         reader: {
             async readConversationWindow({ characterId, conversationId, startIndex, limit }) {
+                await beforeRead?.()
                 const endIndex = Math.min(messages.length, startIndex + limit)
                 return {
                     revision: 1,
@@ -3518,7 +3519,9 @@ describe('Chats imperative mount lifecycle', () => {
 
     test('jumps to the conversation start and back to the bottom of a windowed history', async () => {
         const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
-        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: makePersistentViewportSource(messages) } })
+        // The answer comes in a later task, as from the database.
+        const source = makePersistentViewportSource(messages, () => new Promise((resolve) => setImmediate(resolve)))
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source } })
         await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-199')).toBe(true))
         expect(conversationStartProbe(target)).toBeNull()
         const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
@@ -3538,6 +3541,10 @@ describe('Chats imperative mount lifecycle', () => {
         await expect((mounted as HarnessInstance).jumpToBottom()).resolves.toBe(true)
         expect(probeElements(target).some((node) => node.dataset.message === 'message-199')).toBe(true)
         expect(scrollParent.scrollTop).toBe(0)
+
+        await expect((mounted as HarnessInstance).jumpTo(90, { highlight: true })).resolves.toBe(true)
+        expect(target.querySelector('.ring-2')?.querySelector('[data-message]')?.getAttribute('data-message')).toBe('message-90')
+        expect(source.captureResidentRows().length).toBeLessThanOrEqual(64)
     })
 
     test('reports scrolling by the user but not its own position changes', async () => {
