@@ -81,7 +81,7 @@ async function openLibrary(windowed = false, Store = NativeLikeStore as typeof I
         acquireCompleteConversation: (reason, target) => runtime.acquireCompleteConversation(reason, target),
         refreshSelectedConversationAfterReplacement: (target, session) => runtime.refreshSelectedConversationAfterReplacement(target, session),
         getPersistentRevision: () => runtime.revision,
-        commitPersistentUnitIntent: runtime.commitPersistentUnitIntent,
+        commitPersistentUnitIntent: (...input) => runtime.commitPersistentUnitIntent(...input),
         reportIdentityReplacementRejected: () => undefined,
         getNavigationGeneration: () => runtime.getNavigationGeneration(),
         readPluginStorageSnapshot: async () => ({ mine: await stored('mine') }),
@@ -370,10 +370,47 @@ describe('patchDatabase on the persistent store', () => {
         expect(after.personas[after.selectedPersona].id).toBe('persona')
     })
 
+    it.each((['setDatabase', 'setDatabaseLite', 'patchDatabase'] as const).flatMap((method) => [
+        { method, by: 'the page', from: 'first', to: 'third', stored: 'third' },
+        { method, by: 'the page', from: 'third', to: 'first', stored: 'second' },
+        { method, by: 'another writer', from: 'first', to: 'third', stored: 'third' },
+        { method, by: 'another writer', from: 'third', to: 'first', stored: 'second' },
+        // An ID that no persona has selects the first one.
+        { method, by: 'another writer', from: 'third', to: 'missing', stored: 'second' },
+    ]))('stores the selection of $stored when $method deletes the first persona while $by selects $to instead of $from', async ({ method, by, from, to, stored }) => {
+        const { access, patch, runtime, saved, store } = await openLibrary()
+        const personas = ['first', 'second', 'third'].map((id) => ({ id, name: id, personaPrompt: '', icon: '' }))
+        const indexOf = (id: string) => personas.findIndex((persona) => persona.id === id)
+        await patch(replace(['personas'], personas), replace(['selectedPersona'], indexOf(from)))
+        await runtime.flushPendingDataLocally('select-persona')
+        const commit = store.commit.bind(store)
+        if (by === 'another writer') vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+            await commit({ expectedRevision: runtime.revision, unitMutations: [{ key: '["root","selectedPersona"]', type: 'set', value: to }] })
+            return commit(input)
+        })
+        const kept = personas.slice(1)
+        const queued = vi.spyOn(runtime, method === 'patchDatabase' ? 'commitPreparedUnitIntent' : 'commitPersistentUnitIntent')
+        // The write waits behind this save, so the page still changes before it is stored.
+        const earlier = runtime.withPausedPersistentWrites('earlier-save', async () => {
+            await vi.waitFor(() => expect(queued).toHaveBeenCalled())
+            if (by === 'the page') {
+                getDatabase().selectedPersona = indexOf(to)
+                runtime.markPersistentDataDirty(1)
+            }
+        })
+        await Promise.all([earlier, method === 'patchDatabase' ? patch(replace(['personas'], kept)) : access[method]({ personas: kept }, keys)])
+        expect((await store.readRoot()).value.selectedPersona).toBe(stored)
+        const after = await saved()
+        expect(after.personas[after.selectedPersona].id).toBe(stored)
+        // The page does not take over a selection that another writer stored.
+        if (by === 'the page') expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe(stored)
+    })
+
     it('keeps the index a patch writes when the same patch deletes the selected persona', async () => {
         const { patch, saved } = await openLibrary()
         const persona = (id: string) => ({ id, name: id, personaPrompt: '', icon: '' })
         await patch(replace(['personas'], [persona('first'), persona('selected'), persona('next')]), replace(['selectedPersona'], 1))
+        expect(getDatabase().personas[getDatabase().selectedPersona].id).toBe('selected')
         await patch(replace(['personas'], [persona('first'), persona('next')]), replace(['selectedPersona'], 1))
         const after = await saved()
         expect(after.personas[after.selectedPersona].id).toBe('next')

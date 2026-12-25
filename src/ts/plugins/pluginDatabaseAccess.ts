@@ -771,8 +771,7 @@ export function createPluginDatabaseAccess(
             ? intent
             : { ...intent, path: ['pluginCustomStorage', ...intent.path] })
         return pluginUnitIntents(normalized, 'database', dependencies.owner, submitted, undefined, undefined,
-            () => dependencies.snapshot(dependencies.getCompatibilityDatabase().characterOrder ?? []),
-            () => dependencies.getCompatibilityDatabase())
+            () => dependencies.snapshot(dependencies.getCompatibilityDatabase().characterOrder ?? []))
     }
     const captureLiveAdmission = (characterId?: string, conversationId?: string) => {
         if (!dependencies.getLiveRuntime) return null

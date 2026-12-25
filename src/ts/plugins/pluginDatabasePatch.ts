@@ -3,6 +3,7 @@ import type { Chat, Database, Message } from '../storage/database.svelte'
 import type { ConversationMutation } from '../storage/persistentDataStore'
 import type { CharacterOrder } from '../storage/characterOrderMutation'
 import { assertPinnedRevision, iterateUnarchivedPinnedCharacterSummaries } from '../storage/persistentRecordIterator'
+import { selectRemainingPersona } from '../storage/personaRemoval'
 import { canonicalClone } from '../storage/saveCoordinatorHelpers'
 import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { applyDatabasePatch, type DatabasePatchOptions, type DbPath } from './apiV3/databaseFieldAccess'
@@ -68,12 +69,11 @@ function operationPaths(operations: unknown, writes = false): DbPath[] {
 export const patchAddressesCharacters = (operations: unknown, writes = false): boolean =>
     operationPaths(operations, writes).some((path) => path[0] === 'characters')
 
-/** The settings a patch reads: those it addresses, the sidebar order when it writes a character whole, and the selection when it can remove a persona. */
+/** The settings a patch reads: those it addresses, and the sidebar order when it writes a character whole. */
 export function patchedSettings(operations: unknown, allowedKeys: readonly string[]): string[] {
     const keys = new Set(operationPaths(operations).map((path) => String(path[0]))
         .filter((key) => key !== 'characters' && key !== 'pluginCustomStorage' && allowedKeys.includes(key)))
     if (operationPaths(operations, true).some((path) => path[0] === 'characters' && (path.length <= 2 || path[2] === 'chaId'))) keys.add('characterOrder')
-    if (operationPaths(operations, true).some((path) => path[0] === 'personas' && (path.length <= 2 || path[2] === 'id'))) keys.add('selectedPersona')
     return [...keys]
 }
 
@@ -354,15 +354,15 @@ export async function planPluginDatabasePatch(source: PluginDatabasePatchSource,
     if (writtenCharacters.size) source.validateCharacters([...writtenCharacters].map((index) => characters()[index]))
 
     const intents: PluginFieldIntent[] = diff(written())
-    // The same index can name another persona in a list that the patch replaces.
-    if (writtenKeys.includes('personas') && writtenKeys.includes('selectedPersona') && !intents.some(({ path }) => path[0] === 'selectedPersona')) {
-        intents.push({ path: ['selectedPersona'], type: 'set', value: db.selectedPersona })
-    }
     const { units, wholeMessages } = pluginUnitIntents(intents, 'database', source.owner, db, undefined, undefined,
-        () => (source.readSetting('characterOrder') ?? []) as CharacterOrder,
-        () => ({ personas: source.readSetting('personas'), selectedPersona: source.readSetting('selectedPersona') }) as Pick<Database, 'personas' | 'selectedPersona'>)
+        () => (source.readSetting('characterOrder') ?? []) as CharacterOrder)
+    // The same index can name another persona in a list that the patch replaces.
+    if (writtenKeys.includes('personas') && writtenKeys.includes('selectedPersona')) {
+        const key = JSON.stringify(['root', 'selectedPersona'])
+        if (!units.some((unit) => unit.key === key)) units.push({ key, type: 'set', value: db.selectedPersona })
+    }
     return {
-        units,
+        units: await selectRemainingPersona(source.reader, units),
         wholeMessages,
         positionOf(characterId, conversationId) {
             const at = ids.get('characters')!.indexOf(characterId)

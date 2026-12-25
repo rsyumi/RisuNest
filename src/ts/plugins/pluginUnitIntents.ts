@@ -1,7 +1,7 @@
 import type { PluginFieldIntent, PluginReadKind } from './pluginReadBaselines'
 
 import type { PersistentUnitMutation, WholeMessageIntent } from '../storage/persistentDataStore'
-import type { Database, Message } from '../storage/database.svelte'
+import type { Message } from '../storage/database.svelte'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder, uniqueCharacterOrder, type CharacterOrder } from '../storage/characterOrderMutation'
 
 export type PluginUnitMutation = PersistentUnitMutation
@@ -16,8 +16,6 @@ export function pluginUnitIntents(
     conversationId?: string,
     /** The sidebar order as it is now, for a database that adds or removes characters. */
     sidebarOrder: () => CharacterOrder = () => [],
-    /** The personas and the selected index as they are now, for a database that removes personas. */
-    livePersonas: () => Partial<Pick<Database, 'personas' | 'selectedPersona'>> = () => ({}),
 ): { units: PluginUnitMutation[]; wholeMessages: PluginWholeMessageIntent[] } {
     const units: PluginUnitMutation[] = []
     const wholeMessages: PluginWholeMessageIntent[] = []
@@ -99,18 +97,6 @@ export function pluginUnitIntents(
             else if ((intent.value as { trashTime?: number }).trashTime === undefined) appendCharacterIdToOrder(root, id)
         }
         emit(['order', 'characters'], { path: ['characterOrder'], type: 'set', value: root.characterOrder })
-    }
-    const isPersona = ({ path }: PluginFieldIntent) => kind === 'database' && path[0] === 'personas' && path.length === 2 && path[1] !== '$order'
-    const removed = new Set(intents.filter((intent) => isPersona(intent) && intent.type === 'delete').map(({ path }) => path[1]))
-    if (removed.size && !intents.some(({ path }) => path[0] === 'selectedPersona')) {
-        const { personas = [], selectedPersona = 0 } = livePersonas()
-        if (removed.has(personas[selectedPersona]?.id)) {
-            // The list can still name personas that were removed after the plugin read it.
-            const stored = new Set([...personas.map(({ id }) => id), ...intents.filter(isPersona).map(({ path }) => path[1])].filter((id) => !removed.has(id)))
-            const first = [...(submitted.personas ?? []).map((persona: any) => persona.id), ...stored].find((id) => stored.has(id))
-            // The app selects the persona that it adds to an empty list.
-            if (first !== undefined) emit(['root', 'selectedPersona'], { path: ['selectedPersona'], type: 'set', value: first })
-        }
     }
     // An order can name records that the same write adds.
     const isOrder = (unit: PluginUnitMutation) => unit.key.startsWith('["order"')
