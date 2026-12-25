@@ -23,6 +23,16 @@
       },
       "versions": [
         {
+          "version": "1.7.0",
+          "buildVersion": "1.7.0",
+          "date": "2026-12-25T13:43:33Z",
+          "localizedDescription": "### Breaking Changes\n\n- Updating converts the database automatically. Older versions cannot open it or restore some backups. To go back to an older version, use Export for PocketRisu.\n- The sync data format of the Sync server and external storage changes (Sync server update required). After updating every device, switch the format in the sync settings; after the switch, only the same or newer versions can sync with each other.\n\n### New Features\n\n- Applied RisuAI v2026.12.240 changes (Aurora theme, message button layout, Plugin API, and more).\n- Added Japanese, Chinese, German, Spanish, and Vietnamese.\n- Redesigned the character list (folders, sorting, multi-select, undo).\n- Added sidebar expansion and an expandable chat list.\n- Added pausing and resuming sync.\n- Added a data folder choice to the Windows installer.\n- Added zoom settings on iOS.\n\n### Improvements\n\n- Reduced memory use with large libraries.\n- Plugin permissions are now asked for at once.\n- Plugin reloads caused by sync now wait while idle.\n- Improved cleanup of leftover files and added deleting downloaded models.\n- Added buttons for quick refresh and exit.\n\n### Fixes\n\n- Fixed chats added by sync or plugins losing notes, lorebooks, and variables.\n- Fixed replies or candidates being lost when a chat changed during a reply or reroll.\n- Fixed some characters and chats not opening and messages appearing blank.\n- Fixed attachments being lost when switching chats, and chats of deleted characters staying on screen.\n- Fixed MCP connection and streamed response errors.\n- Fixed HypaMemory summary issues.\n- Fixed the app not running on Ubuntu 22.04 and Debian 12.\n- Fixed the file picker not opening on some Windows PCs.\n- Fixed slow #each in CBS.\n- Fixed some characters remaining after several permanent deletions in a row.",
+          "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.7.0/RisuNest-1.7.0-ios-aarch64-unsigned.ipa",
+          "size": 82446674,
+          "sha256": "27d57c86b0fb58da6aead92749e2db4101766ec02be240e954bb3b330bd01048",
+          "minOSVersion": "16.4"
+        },
+        {
           "version": "1.6.0",
           "buildVersion": "1.6.0",
           "date": "2026-12-12T18:50:17Z",
@@ -123,11 +133,11 @@
           "minOSVersion": "16.4"
         }
       ],
-      "version": "1.6.0",
-      "versionDate": "2026-12-12T18:50:17Z",
-      "versionDescription": "### New Features\n\n- Added the “Always keep app running” option for background use on Android and iOS.\n- Added a Live Activity on iOS to show the app's background status.\n- Added createInlay to the plugin API.\n- Added a list view for personas and improved the persona UI.\n\n### Improvements\n\n- Improved background execution on iOS.\n- Improved temporary file cleanup.\n\n### Fixes\n\n- Fixed clock errors that caused long syncs with external storage to fail.\n- Fixed changes received from other devices through external storage sometimes not being applied.\n- Fixed errors in Playground chat and the Playground character appearing in character lists.\n- Fixed excessive memory use when processing damaged WebP images.\n- Fixed issues with the previous and next character shortcuts.",
-      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.6.0/RisuNest-1.6.0-ios-aarch64-unsigned.ipa",
-      "size": 79976780
+      "version": "1.7.0",
+      "versionDate": "2026-12-25T13:43:33Z",
+      "versionDescription": "### Breaking Changes\n\n- Updating converts the database automatically. Older versions cannot open it or restore some backups. To go back to an older version, use Export for PocketRisu.\n- The sync data format of the Sync server and external storage changes (Sync server update required). After updating every device, switch the format in the sync settings; after the switch, only the same or newer versions can sync with each other.\n\n### New Features\n\n- Applied RisuAI v2026.12.240 changes (Aurora theme, message button layout, Plugin API, and more).\n- Added Japanese, Chinese, German, Spanish, and Vietnamese.\n- Redesigned the character list (folders, sorting, multi-select, undo).\n- Added sidebar expansion and an expandable chat list.\n- Added pausing and resuming sync.\n- Added a data folder choice to the Windows installer.\n- Added zoom settings on iOS.\n\n### Improvements\n\n- Reduced memory use with large libraries.\n- Plugin permissions are now asked for at once.\n- Plugin reloads caused by sync now wait while idle.\n- Improved cleanup of leftover files and added deleting downloaded models.\n- Added buttons for quick refresh and exit.\n\n### Fixes\n\n- Fixed chats added by sync or plugins losing notes, lorebooks, and variables.\n- Fixed replies or candidates being lost when a chat changed during a reply or reroll.\n- Fixed some characters and chats not opening and messages appearing blank.\n- Fixed attachments being lost when switching chats, and chats of deleted characters staying on screen.\n- Fixed MCP connection and streamed response errors.\n- Fixed HypaMemory summary issues.\n- Fixed the app not running on Ubuntu 22.04 and Debian 12.\n- Fixed the file picker not opening on some Windows PCs.\n- Fixed slow #each in CBS.\n- Fixed some characters remaining after several permanent deletions in a row.",
+      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.7.0/RisuNest-1.7.0-ios-aarch64-unsigned.ipa",
+      "size": 82446674
     }
   ],
   "news": []
