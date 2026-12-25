@@ -308,6 +308,8 @@
         sourceSnapshot: ConversationViewportSnapshot | null
         message: Readonly<Message> | null
     } | null = null
+    // The way back to the saved place or the kept draft of the chat that was opened.
+    let pendingReturn: object | null = null
     // How long iOS holds the place of a jump after the last row around it got its height.
     const PLACE_HOLD_MS = 1000
     const holdsPlaces = isIOS()
@@ -472,6 +474,7 @@
         clearScheduledWork()
         clearMountedRows()
         if (resetScroll) {
+            pendingReturn = null
             initialLatestFollow = true
             initialLatestMessageCount = null
             keepInitialLatestPosition()
@@ -2329,28 +2332,20 @@
         if (!characterId || !conversationId) return
         const anchor = chatScreenState.readAnchor({ characterId, conversationId })
         if (!anchor || anchor.latest) return
-        const generation = navigationGeneration
-        void domSettled().then(async () => {
-            const current = () => !destroyed && generation === navigationGeneration &&
-                currentCharacter.chaId === characterId &&
-                currentCharacter.chats[currentCharacter.chatPage]?.id === conversationId
-            if (!current()) return
+        void returnToRow(async () => {
             let index = anchor.index
             if (anchor.messageId) {
                 if (activeViewportSource && selectedConversationOperations) {
                     const found = await selectedConversationOperations.findUniqueMessage(anchor.messageId).catch(() => null)
-                    if (!current()) return
                     if (found) index = found.absoluteIndex
                 } else if (!activeViewportSource) {
                     const matches = (messages ?? []).flatMap((message, index) => message.chatId === anchor.messageId ? [index] : [])
                     if (matches.length === 1) index = matches[0]
                 }
             }
-            index = Math.min(index, currentMessageCount() - 1)
-            if (index < 0 || !current()) return
-            if (!await jumpTo(index)) return
-            if (destroyed || currentCharacter.chaId !== characterId ||
-                currentCharacter.chats[currentCharacter.chatPage]?.id !== conversationId) return
+            return Math.min(index, currentMessageCount() - 1)
+        }).then((index) => {
+            if (index === null) return
             const key = currentMessageKey(index)
             if (!key) return
             holdPlace({ key, indexHint: index + (hasConversationStart() ? 1 : 0), relativeOffset: anchor.relativeOffset })
@@ -2363,13 +2358,34 @@
     function scheduleEditorDraftJump(): void {
         const draft = pendingConversationDrafts()[0]
         if (!draft) return
-        const generation = navigationGeneration
-        void domSettled().then(() => {
-            if (destroyed || generation !== navigationGeneration) return
-            // The pinned row may already have taken the draft; a discarded one is not followed.
-            if (!restoredDrafts.has(draft) && !pendingConversationDrafts().includes(draft)) return
-            void jumpTo(draft.index)
-        })
+        // The pinned row may already have taken the draft; a discarded one is not followed.
+        void returnToRow(() => restoredDrafts.has(draft) || pendingConversationDrafts().includes(draft) ? draft.index : null)
+    }
+
+    /**
+     * Jumps to the row that `locate` finds in the opened chat and resolves to its index. Another source of the same
+     * chat cancels the jump, so it starts again, unless the user scrolled, jumped or opened another chat meanwhile.
+     */
+    async function returnToRow(locate: () => Promise<number | null> | number | null): Promise<number | null> {
+        const conversation = currentConversationHandoffIdentity()
+        const isOpen = () => !destroyed && conversation === currentConversationHandoffIdentity()
+        const thisReturn = {}
+        pendingReturn = thisReturn
+        for (;;) {
+            const source = activeViewportSource
+            const generation = navigationGeneration
+            const isCurrent = () => isOpen() && generation === navigationGeneration
+            await domSettled()
+            const index = isCurrent() ? await locate() : null
+            if (isCurrent()) {
+                if (index === null) return null
+                const jumped = jumpTo(index)
+                // The jump ended the return that was pending, which is this one.
+                pendingReturn = thisReturn
+                if (await jumped) return isOpen() ? index : null
+            }
+            if (!isOpen() || pendingReturn !== thisReturn || source === activeViewportSource) return null
+        }
     }
 
     function removeMountedRow(key: string): void {
@@ -2971,6 +2987,7 @@
             startRowReleaseHold('key')
         }
         positionGeneration += 1
+        pendingReturn = null
         initialLatestFollow = false
         if (currentPendingJump()) {
             pendingJump = null
@@ -3170,6 +3187,7 @@
         initialLatestFollow = false
         navigationGeneration += 1
         positionGeneration += 1
+        pendingReturn = null
         suppressScroll = false
         releasePlace()
         pendingSourceHandoffAnchor = null

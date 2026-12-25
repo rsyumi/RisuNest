@@ -2628,6 +2628,105 @@ describe('Chats imperative mount lifecycle', () => {
         await vi.waitFor(() => expect(probeElements(target).find((row) => row.dataset.message === 'message-35')?.dataset.index).toBe('36'))
     })
 
+    describe('saved place of a chat that gets another source', () => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        let character: character
+        let next: ConversationViewportSource
+        let lookups: ReturnType<typeof deferred<{ absoluteIndex: number; message: Readonly<Message> } | null>>[]
+
+        const chat = () => mounted as HarnessInstance
+        const shows = (index: number) => probeElements(target).some((row) => row.dataset.message === `message-${index}`)
+        const open = async () => {
+            character = makeCharacter(messages)
+            const owner = { characterId: character.chaId, conversationId: character.chats[0].id! }
+            chatScreenState.writeAnchor(owner, { index: 35, messageId: messages[35].chatId, relativeOffset: -18, latest: false })
+            const { session, source } = makeViewportSource(character)
+            next = new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character, conversation: character.chats[0] }) })
+            lookups = []
+            const findUniqueMessage = () => {
+                const lookup = deferred<{ absoluteIndex: number; message: Readonly<Message> } | null>()
+                lookups.push(lookup)
+                return lookup.promise
+            }
+            mounted = mount(ChatsHarness, { target, props: { initialCharacter: character, initialViewportSource: source,
+                selectedConversationOperations: { findUniqueMessage } as unknown as SelectedConversationOperations } })
+            await vi.waitFor(() => expect(lookups).toHaveLength(1))
+            return source
+        }
+        const found = (lookup: number) => lookups[lookup].resolve({ absoluteIndex: 35, message: messages[35] })
+
+        test.each([['the same', 0], ['another', 1]])('is reached when the source of %s navigation comes during the lookup of its message', async (_name, generation) => {
+            await open()
+            chat().setViewportSource(next)
+            chat().setViewportNavigationGeneration(generation)
+            await domSettled()
+            found(0)
+            await vi.waitFor(() => expect(lookups).toHaveLength(2))
+            found(1)
+            await vi.waitFor(() => expect(shows(35)).toBe(true))
+        })
+
+        const holdJump = (source: ConversationViewportSource) => {
+            const reads: string[] = []
+            vi.spyOn(source, 'ensureRange').mockImplementation(({ reason, signal }) => {
+                reads.push(reason)
+                return new Promise((resolve, reject) => {
+                    if (reason !== 'jump') resolve()
+                    signal?.addEventListener('abort', () => reject(signal.reason))
+                })
+            })
+            return reads
+        }
+
+        test('is reached when the source comes while the jump reads its rows', async () => {
+            const reads = holdJump(await open())
+            found(0)
+            await vi.waitFor(() => expect(reads).toContain('jump'))
+            chat().setViewportSource(next)
+            await vi.waitFor(() => expect(lookups).toHaveLength(2))
+            found(1)
+            await vi.waitFor(() => expect(shows(35)).toBe(true))
+        })
+
+        test('is that of a kept draft, which is reached as well', async () => {
+            await open()
+            await chat().jumpTo(35)
+            const instance = probeIdForMessage(target, 'message-35')
+            chatMountProbe.activeEditors.add(instance)
+            chatMountProbe.editorDrafts.set(instance, { kind: 'original', draft: 'typed', evidence: structuredClone(messages[35]) })
+            await unmount(mounted!)
+            const { source } = makeViewportSource(character)
+            const reads = holdJump(source)
+            mounted = mount(ChatsHarness, { target, props: { initialCharacter: character, initialViewportSource: source } })
+            await vi.waitFor(() => expect(reads).toContain('jump'))
+            expect(shows(36)).toBe(false)
+            chat().setViewportSource(next)
+            chat().setViewportNavigationGeneration(1)
+            await vi.waitFor(() => expect(shows(36)).toBe(true))
+        })
+
+        test.each<[string, () => unknown]>([
+            ['the user scrolled', () => target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))],
+            ['another jump was made', () => chat().jumpTo(120)],
+            ['another chat was opened and left again', async () => {
+                const other = makeCharacter([makeMessage(500)])
+                other.chaId = 'other-character'
+                chat().switchCharacterAndSource(other, makeViewportSource(other).source)
+                await domSettled()
+                chat().switchCharacterAndSource(character, next)
+            }],
+        ])('is given up when %s before the source came', async (_name, act) => {
+            await open()
+            await act()
+            chat().setViewportSource(next)
+            await domSettled()
+            found(0)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            expect(lookups).toHaveLength(1)
+            expect(shows(35)).toBe(false)
+        })
+    })
+
     describe('place of a chat that opens again', () => {
         const heights = new Map<number, number>()
 
