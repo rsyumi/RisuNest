@@ -52,6 +52,7 @@
         LiveChatParserConversationStartRequest,
     } from 'src/ts/selectedConversationLiveParserProjection'
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
+    import { isIOS } from 'src/ts/platform'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
@@ -307,8 +308,9 @@
         sourceSnapshot: ConversationViewportSnapshot | null
         message: Readonly<Message> | null
     } | null = null
-    // How long the place of a jump is held after the last row around it got its height.
+    // How long iOS holds the place of a jump after the last row around it got its height.
     const PLACE_HOLD_MS = 1000
+    const holdsPlaces = isIOS()
     let heldPlace: ChatViewportAnchor | null = null
     let heldPlaceTimer: ReturnType<typeof setTimeout> | null = null
     let suppressScroll = false
@@ -921,12 +923,13 @@
     }
 
     /**
-     * Keeps the place of a jump while the rows around it get their heights. Until the user scrolls, any other
-     * position comes from those heights, or from iOS, which reports a position after a later correction replaced it.
+     * Keeps the place of a jump on iOS while the rows around it get their heights. iOS moves the view for those
+     * heights itself, and reports a position after a later correction replaced it. Neither is a scroll of the user.
      */
     function holdPlace(place: ChatViewportAnchor): void {
         releasePlace()
         viewportAnchor = place
+        if (!holdsPlaces) return
         heldPlace = place
         heldPlaceTimer = setTimeout(releasePlace, PLACE_HOLD_MS)
     }
@@ -935,6 +938,16 @@
         if (heldPlaceTimer) clearTimeout(heldPlaceTimer)
         heldPlaceTimer = null
         heldPlace = null
+    }
+
+    /** At the end the view follows the last message while it grows, once no row below the place can move it any more. */
+    function releasePlaceAtEnd(): void {
+        const place = heldPlace
+        if (!place || !scrollContainer || scrollContainer.scrollTop <= -1) return
+        for (const row of mountedElements.values()) {
+            if (row.dataset.chatHeightPending === 'true' && Number(row.dataset.chatViewportIndex) > place.indexHint) return
+        }
+        releasePlace()
     }
 
     function keepHeldPlace(): void {
@@ -1663,6 +1676,7 @@
         beginViewportLayoutChange()
         for (const element of elements) clearQueuedRowHeight(element)
         correctDomAnchor(anchor)
+        releasePlaceAtEnd()
         keepInitialLatestPosition()
         if (!watch) return
         let change = 0
@@ -2340,7 +2354,8 @@
             const key = currentMessageKey(index)
             if (!key) return
             holdPlace({ key, indexHint: index + (hasConversationStart() ? 1 : 0), relativeOffset: anchor.relativeOffset })
-            keepHeldPlace()
+            correctDomAnchor(viewportAnchor)
+            releasePlaceAtEnd()
         })
     }
 
@@ -3273,6 +3288,8 @@
                 })
                 suppressScroll = false
                 if (scrollContainer) lastScrollTop = scrollContainer.scrollTop
+                if (index === totalMessages - 1) releasePlace()
+                else releasePlaceAtEnd()
                 return true
             }
             return false
