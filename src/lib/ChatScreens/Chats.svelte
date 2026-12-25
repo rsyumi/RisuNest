@@ -3202,6 +3202,9 @@
             sourceSnapshot: null as ConversationViewportSnapshot | null,
             message: null as Readonly<Message> | null,
         }
+        // The last message can still be written while the jump goes there.
+        const isTarget = (message: Readonly<Message> | undefined) =>
+            options.latest || !jump.message || isEqual(jump.message, message)
         pendingJump = jump
         cancelStaleRowMountWaiters()
         let rowsPin: ConversationSourcePin | null = null
@@ -3262,8 +3265,7 @@
                         return false
                     const row = currentSnapshot.rowAt(index)
                     if (!row) return false
-                    if (jump.message && !isEqual(jump.message, row.message))
-                        return false
+                    if (!isTarget(row.message)) return false
                     jump.sourceSnapshot = currentSnapshot
                     jump.message = cloneDeep(row.message)
                 }
@@ -3282,14 +3284,7 @@
                 if (followsCommit(jump, options.latest)) continue
                 if (!rowMounted || currentPendingJump() !== jump || generation !== navigationGeneration || scope !== currentChatScope()) return false
                 if (!isPendingJumpSourceCurrent(jump)) return false
-                if (
-                    jump.message &&
-                    !isEqual(
-                        currentSourceSnapshot()?.rowAt(index)?.message,
-                        jump.message,
-                    )
-                )
-                    return false
+                if (!isTarget(currentSourceSnapshot()?.rowAt(index)?.message)) return false
                 const element = mountedElements.get(key)
                 if (!element) return false
                 suppressScroll = true

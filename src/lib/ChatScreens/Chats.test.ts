@@ -3517,6 +3517,29 @@ describe('Chats imperative mount lifecycle', () => {
         }
     })
 
+    test.each(['read', 'drawn'] as const)('jumps to the end of a windowed history while its last message is written and the rows are %s', async (stage) => {
+        const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
+        let read: Promise<void> | undefined
+        const source = makePersistentViewportSource(messages, () => read ?? Promise.resolve())
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: makeMetadataOnlyCharacter(), initialViewportSource: source } })
+        await vi.waitFor(() => expect(probeElements(target).some((node) => node.dataset.message === 'message-199')).toBe(true))
+        const instance = mounted as HarnessInstance
+        await instance.jumpTo(100)
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        scrollParent.scrollTop = -4_000
+        const rows = deferred<void>()
+        if (stage === 'read') read = rows.promise
+        const jump = instance.jumpToBottom()
+        for (let part = 1; part <= 3; part++) {
+            source.applyOptimisticRange(199, 1, [makeMessage(199, { data: `message-199 part ${part}` })])
+            await (stage === 'read' ? new Promise((resolve) => setImmediate(resolve)) : new Promise((resolve) => requestAnimationFrame(resolve)))
+        }
+        rows.resolve()
+        await expect(jump).resolves.toBe(true)
+        expect(scrollParent.scrollTop).toBe(0)
+        expect(probeElements(target).some((node) => node.dataset.message === 'message-199 part 3')).toBe(true)
+    })
+
     test('jumps to the conversation start and back to the bottom of a windowed history', async () => {
         const messages = Array.from({ length: 200 }, (_, index) => makeMessage(index))
         // The answer comes in a later task, as from the database.
