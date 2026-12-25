@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
     commitCharacterAddition: vi.fn(async (request: any, _reason: string) => request.install()),
     markPersistentDataDirty: vi.fn(),
     mutatePersistentCharacterDetail: vi.fn(),
-    deletePersistentCharacter: vi.fn(),
+    deletePersistentCharacters: vi.fn(),
     materializePersistentDatabaseSnapshotWithRevision: vi.fn(),
     replacePersistentDatabase: vi.fn(),
     readPersistentCharacterDetail: vi.fn(),
@@ -128,8 +128,8 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     invalidatePersistentNavigation: mocks.invalidatePersistentNavigation,
     markPersistentDataDirty: mocks.markPersistentDataDirty,
     mutatePersistentCharacterDetail: mocks.mutatePersistentCharacterDetail,
-    deletePersistentCharacter:
-        mocks.deletePersistentCharacter,
+    deletePersistentCharacters:
+        mocks.deletePersistentCharacters,
     materializePersistentDatabaseSnapshotWithRevision:
         mocks.materializePersistentDatabaseSnapshotWithRevision,
     replacePersistentDatabase: mocks.replacePersistentDatabase,
@@ -275,11 +275,13 @@ describe('runtime chat identity', () => {
             else Object.assign(mocks.database.characters[index], state.character)
             return true
         })
-        mocks.deletePersistentCharacter.mockImplementation(async (id) => {
-            const index = mocks.database.characters.findIndex((character) => character.chaId === id)
-            if (index < 0) return false
-            mocks.database.characters.splice(index, 1)
-            return true
+        mocks.deletePersistentCharacters.mockImplementation(async (ids: string[]) => {
+            const before = mocks.database.characters.length
+            for (const id of ids) {
+                const index = mocks.database.characters.findIndex((character) => character.chaId === id)
+                if (index >= 0) mocks.database.characters.splice(index, 1)
+            }
+            return before - mocks.database.characters.length
         })
         mocks.materializePersistentDatabaseSnapshotWithRevision.mockImplementation(async () => ({
             database: structuredClone(mocks.database),
@@ -491,13 +493,12 @@ describe('runtime chat identity', () => {
 
         await removeChar(first.chaId, first.name, 'permanentForce')
 
-        expect(mocks.deletePersistentCharacter).toHaveBeenCalledWith(
-            first.chaId,
+        expect(mocks.deletePersistentCharacters).toHaveBeenCalledWith(
+            [first.chaId],
             'character-removal',
         )
         expect(mocks.replacePersistentDatabase).not.toHaveBeenCalled()
         expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([second.chaId])
-        expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledTimes(2)
         expect([isDisplayRecoveryMarked(firstChat), isDisplayRecoveryMarked(secondChat)]).toEqual([false, true])
     })
 
@@ -525,8 +526,8 @@ describe('runtime chat identity', () => {
 
         await removeChar(0, first.name, 'permanent')
 
-        expect(mocks.deletePersistentCharacter).toHaveBeenCalledWith(
-            first.chaId,
+        expect(mocks.deletePersistentCharacters).toHaveBeenCalledWith(
+            [first.chaId],
             'character-removal',
         )
         expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([second.chaId])
@@ -544,6 +545,64 @@ describe('runtime chat identity', () => {
         expect(get(selectedCharID)).toBe(0)
         expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledOnce()
         expect(mocks.mutatePersistentCharacterDetail).not.toHaveBeenCalled()
+        expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.catalog.removalBlocked)
+    })
+
+    it('leaves an open character open while another one is removed', async () => {
+        const open = createBlankChar()
+        const other = createBlankChar()
+        mocks.database.characters.push(open, other)
+        selectedCharID.set(0)
+        // A response that started after the confirmation keeps the open character from closing.
+        mocks.deactivateActiveWorkingSet.mockResolvedValue(false)
+
+        await removeChar(other.chaId, other.name, 'permanentForce')
+
+        expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([open.chaId])
+        expect(get(selectedCharID)).toBe(0)
+        expect(mocks.alertToast).not.toHaveBeenCalled()
+    })
+
+    it.each(['the open character stays open', 'another character opens'] as const)(
+        'removes the open character although a navigation takes its closing back and %s', async (outcome) => {
+            const target = createBlankChar()
+            const other = createBlankChar()
+            mocks.database.characters.push(target, other)
+            selectedCharID.set(0)
+            const closing = deferred<boolean>()
+            mocks.deactivateActiveWorkingSet.mockImplementationOnce(() => {
+                mocks.navigationGeneration++
+                return closing.promise
+            })
+
+            const removal = removeChar(target.chaId, target.name, 'permanentForce')
+            await vi.waitFor(() => expect(mocks.deactivateActiveWorkingSet).toHaveBeenCalledOnce())
+            const navigation = beginNavigationActivity('character')
+            mocks.navigationGeneration++
+            closing.resolve(false)
+            await new Promise((resolve) => setTimeout(resolve))
+            expect(mocks.database.characters).toHaveLength(2)
+            if (outcome === 'another character opens') selectedCharID.set(1)
+            navigation.finish()
+            await removal
+
+            expect(mocks.database.characters.map((character: any) => character.chaId)).toEqual([other.chaId])
+        })
+
+    it('does not open a character whose removal is not saved yet', async () => {
+        const character = createBlankChar()
+        mocks.database.characters.push(character)
+        const deletion = deferred<number>()
+        mocks.deletePersistentCharacters.mockReturnValueOnce(deletion.promise)
+
+        const removal = removeChar(character.chaId, character.name, 'permanentForce')
+        await expect(changeChar(0)).resolves.toBe(false)
+
+        expect(mocks.activateCharacter).not.toHaveBeenCalled()
+        expect(mocks.alertToast).toHaveBeenCalledExactlyOnceWith(language.risuNest.catalog.removing)
+        deletion.resolve(0)
+        await removal
+        await expect(changeChar(0)).resolves.toBe(true)
     })
 
     it('keeps selection when the selected-character trash mutation does not commit', async () => {

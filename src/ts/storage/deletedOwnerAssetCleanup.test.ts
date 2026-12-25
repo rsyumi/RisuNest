@@ -5,7 +5,7 @@ vi.mock('../platform', async () => (await import('../platform.testSupport')).pla
 const core = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async (importOriginal) => ({ ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: core.invoke }))
 
-import { collectCharacterConversationAssetKeys, collectOwnedAssetKeys, scheduleDeletedOwnerAssetCleanup } from './deletedOwnerAssetCleanup'
+import { collectCharacterConversationAssetKeys, collectOwnedAssetKeys, holdDeletedOwnerAssetCleanup, scheduleDeletedOwnerAssetCleanup } from './deletedOwnerAssetCleanup'
 import { createAssetAliasCleanupTarget } from './deletedOwnerAssetCleanup.testSupport'
 
 afterEach(() => {
@@ -64,6 +64,25 @@ describe('scheduleDeletedOwnerAssetCleanup', () => {
         }))
         expect(target.runtime.flushPendingData).toHaveBeenCalledWith('module-delete')
         expect(target.runtime.flushPendingData.mock.invocationCallOrder[0]).toBeLessThan(core.invoke.mock.invocationCallOrder[0])
+    })
+
+    it('runs the cleanups scheduled while held as one, once every hold is released', async () => {
+        const target = createAssetAliasCleanupTarget()
+        core.invoke.mockResolvedValue({ revision: 2 })
+        const first = holdDeletedOwnerAssetCleanup()
+        const second = holdDeletedOwnerAssetCleanup()
+
+        scheduleDeletedOwnerAssetCleanup(['assets/a.png', 'assets/shared.png'], 200, 'first-delete', () => target)
+        first()
+        first()
+        scheduleDeletedOwnerAssetCleanup(['assets/shared.png', 'assets/b.png'], 100, 'second-delete', () => target)
+        await new Promise((resolve) => setTimeout(resolve))
+        expect(core.invoke).not.toHaveBeenCalled()
+
+        second()
+        await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledExactlyOnceWith('pds_asset_delete_orphaned_aliases', {
+            expectedRevision: 1, owner: { keys: ['assets/a.png', 'assets/shared.png', 'assets/b.png'], startedAtMs: 100 },
+        }))
     })
 
     it('leaves the web build and an owner without assets alone', async () => {

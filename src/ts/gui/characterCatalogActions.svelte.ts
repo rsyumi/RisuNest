@@ -2,7 +2,8 @@ import { get } from 'svelte/store'
 import { v4 } from 'uuid'
 import { language } from '../../lang'
 import { alertCheckboxConfirm, alertError, alertToast } from '../alert'
-import { removeConfirmedCharacter } from '../characters'
+import { trackCharacterRemoval } from '../characterRemovals.svelte'
+import { deleteConfirmedCharacters, removeConfirmedCharacter } from '../characters'
 import { checkCharOrder } from '../globalApi.svelte'
 import { doingChat } from '../process/index.svelte'
 import { backgroundErrorMessage } from '../storage/backgroundErrorMessage'
@@ -195,12 +196,37 @@ const recoverFromTrash = (ids: string[]) => eachCharacter(ids, async id => {
     }, { characterOrder: true })
 })
 
+function removalBlocked() {
+    if (!generating()) alertToast(text().removalBlocked)
+}
+
 // With a trash callback the sidebar order drops the folders this leaves empty, as moves in the catalog do.
-const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCharacter(ids, async id => {
-    const outcome = await removeConfirmedCharacter(id, type, type === 'normal' ? () => {} : undefined)
+const moveToTrash = (ids: string[]) => trackCharacterRemoval(ids, () => eachCharacter(ids, async id => {
+    const outcome = await removeConfirmedCharacter(id, 'normal', () => {})
     if (outcome !== 'blocked') return outcome === 'removed'
-    generating()
+    removalBlocked()
     return 'stop'
+}))
+
+/** The most characters one commit deletes. */
+const deleteBatch = 128
+
+/** Deletes characters a batch at a time and resolves how many it deleted, stopping at a failure. */
+const deletePermanently = (ids: string[]) => trackCharacterRemoval(ids, async () => {
+    let deleted = 0
+    try {
+        for (let offset = 0; offset < ids.length; offset += deleteBatch) {
+            const count = await deleteConfirmedCharacters(ids.slice(offset, offset + deleteBatch))
+            if (count === 'blocked') {
+                removalBlocked()
+                break
+            }
+            deleted += count
+        }
+    } catch (error) {
+        alertError(backgroundErrorMessage(error))
+    }
+    return deleted
 })
 
 // Each action below resolves whether it changed a character, which it does not when it is cancelled or refused.
@@ -209,7 +235,7 @@ const removeCharacters = (ids: string[], type: 'normal' | 'permanent') => eachCh
 export async function trashCatalogCharacters(ids: string[], names: string[]): Promise<boolean> {
     if (!ids.length || generating() || !await confirmRemoval(ids, names, false)) return false
     const before = currentCatalogOrder()
-    const trashed = await removeCharacters(ids, 'normal')
+    const trashed = await moveToTrash(ids)
     if (!trashed.length) return false
     const message = count(text().trashed, trashed.length)
     // Undo would also revert an order change made while trashing, so it is offered only for the order trashing alone leaves.
@@ -225,7 +251,7 @@ export async function recoverCatalogCharacters(ids: string[]): Promise<boolean> 
     showCatalogToast(count(text().recovered, recovered.length), [{
         label: text().undo,
         run: async () => {
-            const trashed = await removeCharacters(recovered, 'normal')
+            const trashed = await moveToTrash(recovered)
             const again = trashed.filter(id => archived.includes(id))
             if ((await archiveCharactersWithConfirmation(again, false)).length < again.length) return
             if (trashed.length) showCatalogToast(text().undone)
@@ -236,9 +262,9 @@ export async function recoverCatalogCharacters(ids: string[]): Promise<boolean> 
 
 export async function deleteCatalogCharacters(ids: string[], names: string[]): Promise<boolean> {
     if (!ids.length || generating() || !await confirmRemoval(ids, names, true)) return false
-    const deleted = await removeCharacters(ids, 'permanent')
-    if (!deleted.length) return false
-    showCatalogToast(count(text().deleted, deleted.length))
+    const deleted = await deletePermanently(ids)
+    if (!deleted) return false
+    showCatalogToast(count(text().deleted, deleted))
     return true
 }
 

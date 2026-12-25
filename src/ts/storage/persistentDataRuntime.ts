@@ -519,10 +519,10 @@ export interface PersistentDataRuntime {
         mutate: PersistentCharacterDetailMutation<Order>,
         options?: PersistentCharacterDetailOptions<Order>,
     ): Promise<boolean>
-    deletePersistentCharacter(
-        characterId: string,
+    deletePersistentCharacters(
+        characterIds: readonly string[],
         reason: string,
-    ): Promise<boolean>
+    ): Promise<number>
     replacePersistentCompleteCharacter(
         characterId: string,
         reason: string,
@@ -1793,11 +1793,13 @@ export function createPersistentDataRuntime(
                 mutate,
                 options,
             )),
-        deletePersistentCharacter: (characterId, reason) =>
-            withCompleteCharacter(characterId, () => coordinator.deletePersistentCharacter(
-                characterId,
-                reason,
-            )),
+        deletePersistentCharacters: (characterIds, reason) => {
+            const selectedId = workingSet.captureSelectedConversationTarget()?.characterId
+            const remove = () => coordinator.deletePersistentCharacters(characterIds, reason)
+            return selectedId !== undefined && characterIds.includes(selectedId)
+                ? withCompleteCharacter(selectedId, remove)
+                : remove()
+        },
         replacePersistentCompleteCharacter: (
             characterId,
             reason,

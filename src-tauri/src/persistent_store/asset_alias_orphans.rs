@@ -147,6 +147,13 @@ impl PersistentStore {
     }
 
     fn delete_orphans(&mut self, scope: &OrphanAliasScope<'_>) -> StoreResult<Vec<UnreferencedAlias>> {
+        // An archive without a record keeps every alias a permanent delete would remove, so the
+        // library is not searched for nothing while the store is held.
+        if matches!(scope, OrphanAliasScope::DeletedOwner { .. })
+            && !self.archive_name_records()?.is_some_and(|records| records.unrecorded.is_empty())
+        {
+            return Ok(Vec::new());
+        }
         let Some(mut search) = self.search_unreferenced_asset_aliases(scope)? else {
             return Ok(Vec::new());
         };

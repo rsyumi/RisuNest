@@ -140,14 +140,7 @@ pub(crate) fn mark_asset_roots_with_remote(
     remote: impl Fn(&str) -> io::Result<Option<u64>>,
 ) -> io::Result<AssetGcMarks> {
     let marks = collect_asset_root_marks(cas, roots)?;
-    // The lookups still run, so a repository or registry that cannot be read stops marking.
-    // A referenced body that is neither local nor held remotely, such as one only a removed
-    // connection held, has nothing left to protect and stays marked.
-    for hash in &marks.marked_hashes {
-        if cas.stat_object(hash)?.is_none() {
-            remote(hash)?;
-        }
-    }
+    look_up_marked_bodies(&marks, |hashes| cas.stat_objects(hashes.iter().copied()), remote)?;
     Ok(marks)
 }
 
@@ -157,21 +150,30 @@ pub(crate) fn mark_asset_roots_with_remote_scan(
     remote: impl Fn(&str) -> io::Result<Option<u64>>,
 ) -> io::Result<AssetGcMarks> {
     let marks = collect_asset_root_marks_scan(scan, roots)?;
+    look_up_marked_bodies(&marks, |hashes| scan.stat_objects(hashes.iter().copied()), remote)?;
+    Ok(marks)
+}
+
+/// Looks up where each marked body is held, so a repository or registry that cannot be read stops
+/// marking. A referenced body that is neither local nor held remotely, such as one only a removed
+/// connection held, has nothing left to protect and stays marked.
+fn look_up_marked_bodies(
+    marks: &AssetGcMarks,
+    local_sizes: impl Fn(&[&str]) -> io::Result<Vec<Option<u64>>>,
+    remote: impl Fn(&str) -> io::Result<Option<u64>>,
+) -> io::Result<()> {
     let mut hashes = marks.marked_hashes.iter().map(String::as_str);
     loop {
         let batch = hashes.by_ref().take(128).collect::<Vec<_>>();
         if batch.is_empty() {
-            break;
+            return Ok(());
         }
-        let local_sizes = scan.stat_objects(batch.iter().copied())?;
-        // As in `mark_asset_roots_with_remote`, a body held nowhere stays marked.
-        for (hash, local_size) in batch.into_iter().zip(local_sizes) {
+        for (hash, local_size) in batch.iter().zip(local_sizes(&batch)?) {
             if local_size.is_none() {
                 remote(hash)?;
             }
         }
     }
-    Ok(marks)
 }
 
 fn collect_asset_root_marks(
@@ -576,6 +578,33 @@ mod tests {
             scanned.potential_delete_hashes,
             vec![unreferenced.content_hash]
         );
+    }
+
+    /// A cleanup marks with the store held, so it validates the repository folders once per page
+    /// of bodies rather than once per body, and still looks up every body that is not local.
+    #[test]
+    fn marking_validates_the_repository_per_page_of_bodies() {
+        use crate::asset_repository::{reset_root_path_validations, root_path_validations};
+        use std::collections::BTreeSet;
+
+        let directory = tempfile::tempdir().expect("temporary repository");
+        let cas = PayloadCas::new(directory.path()).expect("open payload CAS");
+        let local = cas.prepare_bytes(b"referenced-local").unwrap();
+        let missing = (0..300).map(|index| format!("{index:064x}")).collect::<BTreeSet<_>>();
+        let mut roots = AssetRootSet::default();
+        roots.object_hashes.extend(missing.iter().cloned().chain([local.content_hash.clone()]));
+
+        let asked = std::cell::RefCell::new(BTreeSet::new());
+        reset_root_path_validations();
+        let marks = super::mark_asset_roots_with_remote(&cas, [roots], |hash| {
+            asked.borrow_mut().insert(hash.to_owned());
+            Ok(None)
+        })
+        .unwrap();
+
+        assert!(root_path_validations() <= 301_usize.div_ceil(128) * 2);
+        assert_eq!(asked.into_inner(), missing);
+        assert!(marks.holds(&local.content_hash) && missing.iter().all(|hash| marks.holds(hash)));
     }
 
     fn candidate(

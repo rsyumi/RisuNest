@@ -229,7 +229,7 @@ describe('coordinator review regressions', () => {
         await expect(runtime.upsertPersistentCompleteCharacter('new-id', 'new-character', () => ({
             ...makeDatabase().characters[0], chaId: 'new-id', name: 'New',
         }))).resolves.toBe(true)
-        await expect(runtime.deletePersistentCharacter('other', 'unrelated-delete')).resolves.toBe(true)
+        await expect(runtime.deletePersistentCharacters(['other'], 'unrelated-delete')).resolves.toBe(1)
         expect(runtime.getSelectedConversationMode()).toBe('windowed')
         expect(errors.mock.calls).toEqual([])
         await expect(runtime.mutatePersistentCharacterDetail('char-a', 'selected-detail', ({ character }) => {
@@ -276,13 +276,13 @@ describe('coordinator review regressions', () => {
             })
             return lease
         })
-        const deleting = coordinator.deletePersistentCharacter('delete-me', 'concurrent-delete')
+        const deleting = coordinator.deletePersistentCharacters(['delete-me'], 'concurrent-delete')
         await entered.promise
         database.username = 'Concurrent root edit'
         database.characters[0].chats[0].message[0].data = 'Concurrent chat edit'
         coordinator.markPersistentDataDirty(0)
         resume.resolve()
-        await expect(deleting).resolves.toBe(true)
+        await expect(deleting).resolves.toBe(1)
         expect((await store.readRoot()).value.username).toBe('Fixture')
         expect(database.username).toBe('Concurrent root edit')
         expect(database.characterOrder).toEqual(['char-c', 'char-a'])

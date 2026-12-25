@@ -7,7 +7,7 @@ import { readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePr
 import { catalogView, hideCatalogToast } from 'src/ts/gui/characterCatalogActions.svelte'
 import { alertActionConfirm, alertCheckboxConfirm, alertError } from 'src/ts/alert'
 import { closeFolderManager, deleteFolderFromManager, folderManager, saveFolderManager } from 'src/ts/gui/folderManager.svelte'
-import { changeChar, getCharImage, removeConfirmedCharacter } from 'src/ts/characters'
+import { changeChar, deleteConfirmedCharacters, getCharImage, removeConfirmedCharacter } from 'src/ts/characters'
 import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from 'src/ts/storage/characterArchive'
 import CharacterCatalog from './CharacterCatalog.svelte'
@@ -22,18 +22,21 @@ vi.mock('src/ts/characters', () => ({
     addCharacter: vi.fn(),
     changeChar: vi.fn(async () => true),
     getCharImage: vi.fn(async () => ''),
-    // Stands in for the persisted removal with the same sidebar order changes: a trash callback takes the
-    // slot-aware path, no callback only drops the ID, and a permanent removal drops the character.
-    removeConfirmedCharacter: vi.fn(async (id: string, type: string, onTrash?: (from: unknown) => void) => {
+    // These stand in for the persisted removals with the same sidebar order changes: a trash callback takes
+    // the slot-aware path, no callback only drops the ID, and a permanent removal drops the characters.
+    deleteConfirmedCharacters: vi.fn(async (ids: string[]) => {
+        const { removeCharacterIdFromOrder } = await import('src/ts/storage/characterOrderMutation')
+        const db = DBState.db
+        const before = db.characters.length
+        for (const id of ids) removeCharacterIdFromOrder(db as never, id)
+        db.characters = db.characters.filter(entry => !ids.includes(entry.chaId))
+        return before - db.characters.length
+    }),
+    removeConfirmedCharacter: vi.fn(async (id: string, _type: string, onTrash?: (from: unknown) => void) => {
         const { removeCharacterIdFromOrder, trashCharacterFromOrder } = await import('src/ts/storage/characterOrderMutation')
         const db = DBState.db
         const character = db.characters.find(entry => entry.chaId === id)
         if (!character) return 'missing' as const
-        if (type !== 'normal') {
-            removeCharacterIdFromOrder(db as never, id)
-            db.characters = db.characters.filter(entry => entry.chaId !== id)
-            return 'removed' as const
-        }
         let from: unknown
         if (onTrash) {
             if (character.trashTime !== undefined) return 'missing' as const
@@ -465,6 +468,64 @@ describe('CharacterCatalog', () => {
         }))
         expect(DBState.db.characters.map(entry => entry.chaId)).toEqual(['a'])
         expect(document.querySelector('.catalog-toast button')).toBeNull()
+    })
+
+    it.each(['grid', 'list'] as const)('shows characters as being deleted in the %s until they are, and keeps what is selected meanwhile', async (layout) => {
+        const deleteNow = vi.mocked(deleteConfirmedCharacters).getMockImplementation()!
+        let commit!: () => void
+        const saved = new Promise<void>(resolve => { commit = resolve })
+        vi.mocked(deleteConfirmedCharacters).mockImplementationOnce(async ids => {
+            await saved
+            return deleteNow(ids)
+        })
+        DBState.db.characters = ['a', 'b', 'c'].map(id => character(id, id.toUpperCase(), 0, { trashTime: Date.now() }))
+        Object.assign(catalogView, { tab: 'trash', layout })
+        show()
+        await tick()
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        for (const id of ['a', 'b']) item(id).querySelector<HTMLButtonElement>('[role="checkbox"]')!.click()
+        await tick()
+        button(strings.deletePermanently).click()
+
+        await vi.waitFor(() => expect(item('a').textContent).toContain(strings.removing))
+        expect(item('b').textContent).toContain(strings.removing)
+        expect(item('c').textContent).not.toContain(strings.removing)
+        expect(document.querySelector('.catalog-ttl')?.textContent).toBe(strings.selected.replace('{0}', '0'))
+        // Neither a press, the select all button nor the menu reaches a character being deleted.
+        item('a').click()
+        item('a').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        button(strings.selectAll).click()
+        await tick()
+        expect(document.querySelector('[role="menuitem"]')).toBeNull()
+        expect(document.querySelector('.catalog-ttl')?.textContent).toBe(strings.selected.replace('{0}', '1'))
+
+        commit()
+        await vi.waitFor(() => expect(toast()).toBe(strings.deleted.replace('{0}', '2')))
+        expect(ids()).toEqual(['c'])
+        expect(item('c').querySelector('[role="checkbox"]')?.getAttribute('aria-checked')).toBe('true')
+    })
+
+    it('deletes more characters than one save takes, and reports what was deleted before a failure', async () => {
+        const deleteNow = vi.mocked(deleteConfirmedCharacters).getMockImplementation()!
+        vi.mocked(deleteConfirmedCharacters)
+            .mockImplementationOnce(deleteNow)
+            .mockRejectedValueOnce(new Error('synthetic save failure'))
+        DBState.db.characters = Array.from({ length: 130 }, (_, index) => character(`char-${index}`, `Character ${index}`, 0, { trashTime: 1 }))
+        catalogView.tab = 'trash'
+        show()
+        await tick()
+        document.querySelector<HTMLButtonElement>(`[aria-label="${language.select}"]`)!.click()
+        await tick()
+        button(strings.selectAll).click()
+        await tick()
+        button(strings.deletePermanently).click()
+
+        await vi.waitFor(() => expect(toast()).toBe(strings.deleted.replace('{0}', '128')))
+        expect(alertError).toHaveBeenCalledOnce()
+        await tick()
+        expect(ids()).toHaveLength(2)
+        expect(document.body.textContent).not.toContain(strings.removing)
     })
 
     it('offers undo for what the folder manager saves or deletes, and not for an order change made elsewhere while it is open', async () => {

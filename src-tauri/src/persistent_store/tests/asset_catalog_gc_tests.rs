@@ -2188,8 +2188,11 @@ fn a_permanent_delete_keeps_the_aliases_an_older_archive_names_in_its_text() {
     }).unwrap();
     let scope = OrphanAliasScope::DeletedOwner { keys: &keys, started_at_ms };
 
-    // While the archive has no record, it could name either of them.
+    // While the archive has no record, it could name either of them, so the library is not even
+    // read for what else holds them.
+    let scans = super::super::snapshot::ASSET_ROOT_SCANS.with(|count| count.get());
     assert!(store.delete_orphaned_asset_aliases(&scope).unwrap().is_empty());
+    assert_eq!(super::super::snapshot::ASSET_ROOT_SCANS.with(|count| count.get()), scans);
     assert!(!archive_asset_names::recorded(&root, &archived.object_hash));
     assert!(alias_object(&store, "assets/only-owner.png").is_some());
 

@@ -115,6 +115,48 @@ describe('leaving a selected character with its character tab open', { timeout: 
     })
 })
 
+describe('removing characters while the save queue is busy', { timeout: 30_000 }, () => {
+    it('deletes each confirmed character although others are deleted and opened before the queue is free', async () => {
+        const { store, stores, database } = await openProductionLibrary('queued-removals', (value) => {
+            state.store = value
+        }, (initial) => {
+            const [base] = initial.characters
+            initial.characters = ['first', 'second', 'third', 'kept'].map((id) => ({
+                ...structuredClone(base), chaId: id, name: id,
+                chats: base.chats.map((chat, index) => ({ ...structuredClone(chat), id: `${id}-chat-${index}` })),
+            })) as typeof initial.characters
+            initial.characterOrder = initial.characters.map((character) => character.chaId)
+        })
+        const { get } = await import('svelte/store')
+        const characters = await import('./characters')
+        const { getPersistentDataRuntime } = await import('./storage/persistentDataRuntime.svelte')
+        const live = () => database.getDatabase().characters.map((character) => character.chaId)
+        expect(await characters.changeChar(0)).toBe(true)
+        let free!: () => void
+        const busy = new Promise<void>((resolve) => { free = resolve })
+        const held = getPersistentDataRuntime().runStorageOnlyMutation(async (revision) => { await busy; return revision })
+
+        const removals = [
+            characters.removeConfirmedCharacter('first', 'permanent'),
+            characters.removeConfirmedCharacter('second', 'permanent'),
+            characters.deleteConfirmedCharacters(['third']),
+        ]
+        const opened = characters.changeChar(3)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        // A removal is listed until it is stored, so an app killed here never brings one back.
+        expect(live()).toEqual(['first', 'second', 'third', 'kept'])
+        free()
+
+        expect(await Promise.all(removals)).toEqual(['removed', 'removed', 1])
+        expect(await opened).toBe(true)
+        await held
+        expect(live()).toEqual(['kept'])
+        expect(database.getDatabase().characters[get(stores.selectedCharID)]?.chaId).toBe('kept')
+        for (const id of ['first', 'second', 'third']) expect(await store.readCharacter(id)).toBeNull()
+        expect((await store.readRoot()).value.characterOrder).toEqual(['kept'])
+    })
+})
+
 describe('leaving a selected character with the real chat view open', { timeout: 120_000 }, () => {
     async function openSelectedChatScreen(name: string, options: { mobile?: boolean; manualConfirm?: boolean } = {}) {
         const { initial, store, stores, database } = await openProductionLibrary(name, (value) => {

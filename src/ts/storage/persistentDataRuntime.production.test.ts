@@ -423,7 +423,7 @@ describe('production persistent working-set publication', () => {
         expect(commit).not.toHaveBeenCalled()
         if (scope === 'metadata') await runtime.mutatePersistentCharacterDetail('sparse-owner', 'first-targeted-edit', ({character}) => { character.desc = 'Real targeted edit' })
         if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.currentPluginProvider = 'Explicit root edit' })
-        if (scope === 'delete') await runtime.deletePersistentCharacter('sparse-owner', 'first-targeted-delete')
+        if (scope === 'delete') await runtime.deletePersistentCharacters(['sparse-owner'], 'first-targeted-delete')
         if (scope === 'upsert') await runtime.upsertPersistentCompleteCharacter('new-owner', 'first-targeted-upsert', () => ({type: 'character', chaId: 'new-owner', name: 'New', chatPage: 0, chatFolders: [], chats: []}) as Database['characters'][number])
         if (scope === 'module') await runtime.appendPersistentRootModule('first-targeted-module', {module: {id: 'new-module', name: 'New module', description: ''}, assetAliases: [], ownerHead: {present: false, manifestHash: null, entryCount: 0}})
         await runtime.flushPendingDataLocally('after-targeted-edit')
@@ -2424,7 +2424,7 @@ describe('received changes around the selected character or conversation', () =>
     it('gives a plugin no chat of a character that was deleted before its first chat was stored', async () => {
         const { runtime, store, save } = await openHalfReceived(false, [])
         await save()
-        await runtime.deletePersistentCharacter('new', 'delete')
+        await runtime.deletePersistentCharacters(['new'], 'delete')
         expect((await pluginAccess({ runtime, store }).queryConversations({ characterId: 'new' })).items).toEqual([])
     })
 

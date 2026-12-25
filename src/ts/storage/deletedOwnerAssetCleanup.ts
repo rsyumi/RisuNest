@@ -6,6 +6,8 @@ import type { StorageMutationGate } from './storageMutationGate'
 const OWNED_PREFIX = 'assets/'
 /** The longest key, in UTF-8 bytes, the native cleanup accepts. */
 const MAX_KEY_BYTES = 4096
+/** The most keys the native cleanup accepts at once. */
+const MAX_CLEANUP_KEYS = 100_000
 const encoder = new TextEncoder()
 /** A key inside longer text, such as an `<img src>` or a `{{raw::}}` reference. */
 const EMBEDDED_KEY = /assets[\\/][^\s"'`<>()[\]{}|,;\\]+/g
@@ -95,6 +97,45 @@ export async function deleteUnusedAssetAliases(
     }))
 }
 
+interface DeletedOwnerAssetCleanup {
+    keys: Set<string>
+    startedAtMs: number
+    reason: string
+    target: () => AssetAliasCleanupTarget
+}
+
+let holds = 0
+let held: DeletedOwnerAssetCleanup | null = null
+
+function runDeletedOwnerAssetCleanup({ keys, startedAtMs, reason, target }: DeletedOwnerAssetCleanup): void {
+    void Promise.resolve()
+        .then(async () => {
+            const all = [...keys]
+            for (let offset = 0; offset < all.length; offset += MAX_CLEANUP_KEYS) {
+                await deleteUnusedAssetAliases(target(), reason, { keys: all.slice(offset, offset + MAX_CLEANUP_KEYS), startedAtMs })
+            }
+        })
+        .catch((error) => console.error('Deleted owner asset cleanup failed', error))
+}
+
+/**
+ * Keeps the cleanups scheduled from now on waiting until the returned function is called, then runs
+ * them as one. A cleanup holds the store and the save queue, so running it between two deletes
+ * would keep the second one waiting for it.
+ */
+export function holdDeletedOwnerAssetCleanup(): () => void {
+    holds++
+    let released = false
+    return () => {
+        if (released) return
+        released = true
+        if (--holds || !held) return
+        const cleanup = held
+        held = null
+        runDeletedOwnerAssetCleanup(cleanup)
+    }
+}
+
 /**
  * After a permanent delete is committed, deletes the assets only the deleted owner used.
  * `startedAtMs` is the wall-clock time the delete began, so an asset saved since is kept.
@@ -107,7 +148,12 @@ export function scheduleDeletedOwnerAssetCleanup(
     target: () => AssetAliasCleanupTarget,
 ): void {
     if (!isTauri || keys.length === 0) return
-    void Promise.resolve()
-        .then(() => deleteUnusedAssetAliases(target(), reason, { keys: [...keys], startedAtMs }))
-        .catch((error) => console.error('Deleted owner asset cleanup failed', error))
+    if (!holds) {
+        runDeletedOwnerAssetCleanup({ keys: new Set(keys), startedAtMs, reason, target })
+        return
+    }
+    held ??= { keys: new Set(), startedAtMs, reason, target }
+    for (const key of keys) held.keys.add(key)
+    // The earliest start keeps what was saved during any of the deletes.
+    held.startedAtMs = Math.min(held.startedAtMs, startedAtMs)
 }

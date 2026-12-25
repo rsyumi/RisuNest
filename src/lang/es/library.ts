@@ -303,6 +303,8 @@ export const library = {
         trashed: "Personajes enviados a la papelera: {0}",
         recovered: "Personajes recuperados: {0}",
         deleted: "Personajes eliminados definitivamente: {0}",
+        removing: "Eliminando…",
+        removalBlocked: "No se pudo cerrar el personaje, por lo que no se eliminó. Inténtalo de nuevo en un momento.",
         undo: "Deshacer",
         undone: "Acción deshecha",
         trashManyTitle: "¿Quieres eliminar los personajes seleccionados ({0})?",
