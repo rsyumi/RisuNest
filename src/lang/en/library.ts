@@ -303,6 +303,8 @@ export const library = {
         trashed: "Moved {0} characters to the trash",
         recovered: "Recovered {0} characters",
         deleted: "Deleted {0} characters permanently",
+        removing: "Deleting…",
+        removalBlocked: "The character could not be closed, so it was not deleted. Try again in a moment.",
         undo: "Undo",
         undone: "Undone",
         trashManyTitle: "Delete {0} characters?",

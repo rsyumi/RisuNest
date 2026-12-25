@@ -27,6 +27,19 @@ export function beginNavigationActivity(kind: NavigationActivity['kind']): {
     }
 }
 
+/** Resolves once no opening is under way. */
+export async function navigationSettled(): Promise<void> {
+    while (get(navigationActivity)) {
+        await new Promise<void>((resolve) => {
+            const stop = navigationActivity.subscribe((activity) => {
+                if (activity) return
+                stop()
+                resolve()
+            })
+        })
+    }
+}
+
 /** Marks the open character as being closed, which shows no activity, until `close` settles. */
 export async function trackClosing(close: Promise<boolean>): Promise<boolean> {
     closing = close

@@ -2569,14 +2569,6 @@ export class SaveCoordinator {
         })
     }
 
-    deletePersistentCharacter(
-        characterId: string,
-        reason: string,
-    ): Promise<boolean> {
-        return this.deletePersistentCharacters([characterId], reason)
-            .then((count) => count > 0)
-    }
-
     async expirePersistentTrash(now = Date.now()): Promise<number> {
         const cutoff = now - 3 * 24 * 60 * 60 * 1000
         const expired: string[] = []
@@ -2601,6 +2593,7 @@ export class SaveCoordinator {
         return removed
     }
 
+    /** Deletes at most 128 characters in one commit and resolves how many of them were stored. */
     deletePersistentCharacters(
         characterIds: readonly string[],
         reason: string,

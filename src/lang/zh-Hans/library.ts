@@ -303,6 +303,8 @@ export const library = {
         trashed: "已将 {0} 个角色移至回收站",
         recovered: "已恢复 {0} 个角色",
         deleted: "已永久删除 {0} 个角色",
+        removing: "正在删除…",
+        removalBlocked: "无法关闭该角色，因此未能删除。请稍后重试。",
         undo: "撤销",
         undone: "已撤销",
         trashManyTitle: "要删除 {0} 个角色吗？",

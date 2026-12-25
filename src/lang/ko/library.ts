@@ -303,6 +303,8 @@ export const library = {
         trashed: "캐릭터 {0}개를 휴지통으로 이동했습니다",
         recovered: "캐릭터 {0}개를 복구했습니다",
         deleted: "캐릭터 {0}개를 영구 삭제했습니다",
+        removing: "삭제 중…",
+        removalBlocked: "캐릭터를 닫을 수 없어 삭제하지 못했습니다. 잠시 후 다시 시도해주세요.",
         undo: "실행 취소",
         undone: "실행 취소했습니다",
         trashManyTitle: "캐릭터 {0}개를 삭제하시겠습니까?",

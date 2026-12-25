@@ -303,6 +303,8 @@ export const library = {
         trashed: "Đã chuyển {0} nhân vật vào thùng rác",
         recovered: "Đã khôi phục {0} nhân vật",
         deleted: "Đã xóa vĩnh viễn {0} nhân vật",
+        removing: "Đang xóa…",
+        removalBlocked: "Không thể đóng nhân vật nên chưa xóa được. Hãy thử lại sau giây lát.",
         undo: "Hoàn tác",
         undone: "Đã hoàn tác",
         trashManyTitle: "Xóa {0} nhân vật?",

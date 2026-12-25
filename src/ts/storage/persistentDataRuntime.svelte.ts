@@ -713,11 +713,11 @@ export const mutateCharacterDetailFields = (
         return current && !isWorkingSetCharacterStub(current) ? current : undefined
     },
 )
-export const deletePersistentCharacter = (
-    characterId: string,
+export const deletePersistentCharacters = (
+    characterIds: readonly string[],
     reason: string,
-): Promise<boolean> => getPersistentDataRuntime().deletePersistentCharacter(
-    characterId,
+): Promise<number> => getPersistentDataRuntime().deletePersistentCharacters(
+    characterIds,
     reason,
 )
 export const replacePersistentCompleteCharacter = (

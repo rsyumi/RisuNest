@@ -21,6 +21,7 @@
     import XIcon from '@lucide/svelte/icons/x'
     import { onDestroy } from 'svelte'
     import { currentLocale, language } from 'src/lang'
+    import { isCharacterBeingRemoved } from 'src/ts/characterRemovals.svelte'
     import { addCharacter, changeChar } from 'src/ts/characters'
     import {
         folderOfCharacters,
@@ -257,9 +258,9 @@
         void tab
         endSelection()
     })
-    // Characters that leave the tab leave the selection.
+    // Characters that leave the tab or are being removed leave the selection.
     $effect(() => {
-        const present = new Set(flat.characters.map(row => row.id))
+        const present = new Set(flat.characters.map(row => row.id).filter(id => !isCharacterBeingRemoved(id)))
         if (selected.some(id => !present.has(id))) selected = selected.filter(id => present.has(id))
     })
 
@@ -286,7 +287,7 @@
         if (id && !selectedSet.has(id)) toggle(id)
     }
     function selectAll() {
-        const ids = flat.characters.map(row => row.id)
+        const ids = flat.characters.map(row => row.id).filter(id => !isCharacterBeingRemoved(id))
         selected = selected.length === ids.length ? [] : ids
     }
 
@@ -456,26 +457,29 @@
     function rowsFor(ids: string[]): Row[] {
         return ids.map(id => rows.listed.get(id) ?? rows.trash.find(row => row.id === id)).filter((row): row is Row => !!row)
     }
-    /** Ends the selection once an action changed something. A cancelled action keeps it. */
-    async function endSelectionAfter(action: Promise<boolean>) {
-        if (await action && selecting) endSelection()
+    /**
+     * Ends the selection once an action on `ids` changed something. A cancelled action keeps it, and so does one
+     * that others were selected during.
+     */
+    async function endSelectionAfter(ids: string[], action: Promise<boolean>) {
+        if (await action && selecting && selected.every(id => ids.includes(id))) endSelection()
     }
     function trash(ids: string[]) {
         const targets = rowsFor(ids).filter(row => !row.archived)
-        void endSelectionAfter(trashCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
+        void endSelectionAfter(ids, trashCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
     }
     function deletePermanently(ids: string[]) {
         const targets = rowsFor(ids)
-        void endSelectionAfter(deleteCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
+        void endSelectionAfter(ids, deleteCatalogCharacters(targets.map(row => row.id), targets.map(row => row.name)))
     }
     function archive(ids: string[]) {
-        void endSelectionAfter(archiveCatalogCharacters(rowsFor(ids).filter(row => !row.archived).map(row => row.id)))
+        void endSelectionAfter(ids, archiveCatalogCharacters(rowsFor(ids).filter(row => !row.archived).map(row => row.id)))
     }
     function restore(ids: string[]) {
-        void endSelectionAfter(restoreCatalogCharacters(rowsFor(ids).filter(row => row.archived).map(row => row.id)))
+        void endSelectionAfter(ids, restoreCatalogCharacters(rowsFor(ids).filter(row => row.archived).map(row => row.id)))
     }
     function recover(ids: string[]) {
-        void endSelectionAfter(recoverCatalogCharacters(ids))
+        void endSelectionAfter(ids, recoverCatalogCharacters(ids))
     }
     function moveTo(ids: string[], drop: CatalogDrop) {
         moveSheet = null
@@ -551,6 +555,7 @@
         selectable={!dragging}
         selecting={selecting || picking}
         selected={selectedSet.has(row.id)}
+        removing={isCharacterBeingRemoved(row.id)}
         {imagePriority}
         press={press}
         activate={(event) => activateCharacter(event, row)}

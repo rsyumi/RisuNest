@@ -303,6 +303,8 @@ export const library = {
         trashed: "Charaktere in den Papierkorb verschoben: {0}",
         recovered: "Charaktere aus dem Papierkorb wiederhergestellt: {0}",
         deleted: "Charaktere endgültig gelöscht: {0}",
+        removing: "Wird gelöscht …",
+        removalBlocked: "Der Charakter konnte nicht geschlossen werden und wurde daher nicht gelöscht. Versuchen Sie es gleich noch einmal.",
         undo: "Rückgängig",
         undone: "Aktion rückgängig gemacht",
         trashManyTitle: "Ausgewählte Charaktere ({0}) löschen?",
