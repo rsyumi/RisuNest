@@ -176,7 +176,7 @@ impl InnerWebView {
     };
     let window_manager = unsafe { JObject::from_raw(window_manager.as_ptr().cast()) };
     let activity_id =
-      activity_id_for_window_manager(window_manager).expect("no available activity");
+      activity_id_for_window_manager(window_manager).ok_or(Error::ActivityNotFound)?;
     let WebViewAttributes {
       url,
       html,
@@ -535,13 +535,14 @@ pub fn find_class<'a>(
 
 /// Dispatch a closure to run on the Android context.
 ///
-/// The closure takes the JNI env, the Android activity instance and the possibly null webview.
+/// The closure takes the JNI env, the possibly null Android activity instance and the possibly null webview.
 pub fn dispatch<F>(func: F)
 where
   F: FnOnce(&mut JNIEnv, &JObject, &JObject) + Send + 'static,
 {
+  // RisuNest: without an activity the closure gets null, like one that was queued before the activity was gone.
   MainPipe::send(
-    first_activity_id().expect("no available activity"),
+    first_activity_id().unwrap_or_default(),
     WebViewMessage::Jni(Box::new(func)),
   );
 }
