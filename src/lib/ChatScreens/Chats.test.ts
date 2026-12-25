@@ -2675,8 +2675,9 @@ describe('Chats imperative mount lifecycle', () => {
                 { index: at, messageId: messages[at].chatId, relativeOffset: place, latest: false })
             mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: character } })
             const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
-            scrollParent.scrollBy = ({ top = 0 }: ScrollToOptions = {}) => move(() => scrollParent.scrollTop + top + (os === 'ios' ? laidOut - contentHeight() : 0))
-            scrollParent.scrollTo = ({ top = 0 }: ScrollToOptions = {}) => move(() => top)
+            scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) =>
+                move(() => scrollParent.scrollTop + top + (os === 'ios' ? laidOut - contentHeight() : 0)))
+            scrollParent.scrollTo = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => move(() => top))
             const row = (index: number) => target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)
             const settle = (wanted: (index: number) => boolean, done: () => boolean) => vi.waitFor(() => {
                 for (const { index, instanceId } of chatMountProbe.mounts) if (wanted(index)) chatMountProbe.pendingDisplays.get(instanceId)?.()
