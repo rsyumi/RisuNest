@@ -25,6 +25,13 @@ SOURCES = [
 ]
 
 
+def bundled_path(root, path):
+    # Keep the same LICENSE filename for all three dependencies.
+    if path == "libjpeg-turbo/LICENSE.md":
+        path = "libjpeg-turbo/LICENSE"
+    return root / path
+
+
 def refresh(cache):
     root = Path(__file__).resolve().parent / "vendor"
     for project, rev, digest, files in SOURCES:
@@ -38,7 +45,7 @@ def refresh(cache):
             for entry in source:
                 relative = entry.name.removeprefix(f"{name}-{rev}/")
                 if entry.isfile() and re.fullmatch(files, relative):
-                    dest = root / name / relative
+                    dest = bundled_path(root, f"{name}/{relative}")
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(source.extractfile(entry).read())
 
@@ -49,7 +56,7 @@ def refresh(cache):
         for item in ["jpegli/LICENSE", "jpegli/PATENTS", "highway/LICENSE",
                      "libjpeg-turbo/LICENSE.md", "libjpeg-turbo/README.ijg"]:
             out.write(f"\n{item}\n\n".encode())
-            out.write((root / item).read_bytes())
+            out.write(bundled_path(root, item).read_bytes())
 
 
 if __name__ == "__main__":
