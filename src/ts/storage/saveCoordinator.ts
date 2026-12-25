@@ -48,6 +48,7 @@ import type { GenerationDiagnostics, StoreOperation, StoreOperationTrace } from 
 import type { CommittedApplyOutcome } from './persistentDataRuntime'
 import { CONTENT_CHANGE_PAGE_LIMIT, RevisionConflictError } from './persistentDataStore'
 import { replaceArrayRange } from '../arrayRange'
+import { selectRemainingPersona } from './personaRemoval'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
@@ -6159,7 +6160,9 @@ export class SaveCoordinator {
             await this.flushForWrite(reason, check?.saveFailed)
             ;({ units: mutations, messages } = await fitWriteToStore(this.dependencies.store, mutations, messages))
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
+            let units: readonly PersistentUnitMutation[] = mutations
             return (await this.commitUnitIntentAttempts(async (revision) => {
+                units = await selectRemainingPersona({ revision, readRootSelection: (selection) => this.dependencies.store.readRootSelection(selection) }, mutations)
                 const replacements: ConversationMutation[] = []
                 for (const target of messages) {
                     const metadata = this.windowedCharacterBaseline?.authority.overlay
@@ -6171,8 +6174,8 @@ export class SaveCoordinator {
                     replacements.push({ type: 'replace-range', characterId: target.characterId, conversationId: target.conversationId,
                         start: 0, deleteCount: metadata?.value.totalMessages ?? 0, messages: target.messages })
                 }
-                return { unitMutations: mutations, conversations: [...ranges, ...replacements] }
-            }, onCommitted && ((revision) => onCommitted(revision, mutations)), check))!
+                return { unitMutations: units, conversations: [...ranges, ...replacements] }
+            }, onCommitted && ((revision) => onCommitted(revision, units)), check))!
         })
     }
 
