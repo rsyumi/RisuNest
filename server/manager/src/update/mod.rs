@@ -763,6 +763,22 @@ async fn verified_installer_guard_failure(
     })
 }
 
+/// A cancelled guard keeps the update lock until it has restored the previous
+/// state, so an installer or uninstaller retried right away waits for it.
+fn wait_for_installer_lock(root: &Path, budget: Duration) -> Result<UpdateLock> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match try_lock(root) {
+            Err(error)
+                if error == "update-already-running" && std::time::Instant::now() < deadline =>
+            {
+                thread::sleep(INSTALLER_GUARD_POLL);
+            }
+            result => return result,
+        }
+    }
+}
+
 pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) -> Result<String> {
     let root = data.storage();
     let nonce = risunest_sync_server::management::discovery::request_id()
@@ -778,7 +794,10 @@ pub fn begin_installer_guard(data: &DataDir, server: &Path, owner: Option<u32>) 
     }
     // Held until the guard holds the helper lock, so no update or manager
     // start replaces or removes the helper between its copy and its start.
-    let mut lock = Some(try_lock(root)?);
+    let mut lock = Some(wait_for_installer_lock(
+        root,
+        INSTALLER_GUARD_RELEASE_TIMEOUT,
+    )?);
     let helper = engine::copy_helper(root)?;
     let mut command = Command::new(helper);
     command
@@ -1352,6 +1371,27 @@ mod tests {
 
         drop(helper);
         drop(try_lock(root.path()).unwrap());
+    }
+
+    #[test]
+    fn a_retried_installer_waits_for_the_previous_guard_to_end() {
+        let root = tempfile::tempdir().unwrap();
+        let helper = try_helper_lock(root.path()).unwrap();
+        let lock = try_lock_for_helper(root.path()).unwrap();
+        assert_eq!(
+            wait_for_installer_lock(root.path(), Duration::ZERO)
+                .err()
+                .as_deref(),
+            Some("update-already-running")
+        );
+        let previous = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(lock);
+            drop(helper);
+        });
+        let acquired = wait_for_installer_lock(root.path(), Duration::from_secs(10));
+        previous.join().unwrap();
+        assert!(acquired.is_ok());
     }
 
     #[test]
