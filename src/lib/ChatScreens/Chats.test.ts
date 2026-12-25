@@ -2644,6 +2644,11 @@ describe('Chats imperative mount lifecycle', () => {
             const { session, source } = makeViewportSource(character)
             next = new SynchronousSessionConversationViewportSource({ session, captureCurrent: () => ({ character, conversation: character.chats[0] }) })
             lookups = []
+            show(source)
+            await vi.waitFor(() => expect(lookups).toHaveLength(1))
+            return source
+        }
+        const show = (source: ConversationViewportSource) => {
             const findUniqueMessage = () => {
                 const lookup = deferred<{ absoluteIndex: number; message: Readonly<Message> } | null>()
                 lookups.push(lookup)
@@ -2651,8 +2656,6 @@ describe('Chats imperative mount lifecycle', () => {
             }
             mounted = mount(ChatsHarness, { target, props: { initialCharacter: character, initialViewportSource: source,
                 selectedConversationOperations: { findUniqueMessage } as unknown as SelectedConversationOperations } })
-            await vi.waitFor(() => expect(lookups).toHaveLength(1))
-            return source
         }
         const found = (lookup: number) => lookups[lookup].resolve({ absoluteIndex: 35, message: messages[35] })
 
@@ -2717,13 +2720,6 @@ describe('Chats imperative mount lifecycle', () => {
         test.each<[string, () => unknown]>([
             ['the user scrolled', () => target.querySelector('.scroll-parent')!.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))],
             ['another jump was made', () => chat().jumpTo(120)],
-            ['another chat was opened and left again', async () => {
-                const other = makeCharacter([makeMessage(500)])
-                other.chaId = 'other-character'
-                chat().switchCharacterAndSource(other, makeViewportSource(other).source)
-                await domSettled()
-                chat().switchCharacterAndSource(character, next)
-            }],
         ])('is given up when %s before the source came', async (_name, act) => {
             await open()
             await act()
@@ -2733,6 +2729,31 @@ describe('Chats imperative mount lifecycle', () => {
             await new Promise((resolve) => setTimeout(resolve, 50))
             expect(lookups).toHaveLength(1)
             expect(shows(35)).toBe(false)
+        })
+
+        test.each<[string, () => Promise<void>]>([
+            ['another chat was opened', async () => {
+                const other = makeCharacter([makeMessage(500)])
+                other.chaId = 'other-character'
+                chat().switchCharacterAndSource(other, makeViewportSource(other).source)
+                await domSettled()
+                chat().switchCharacterAndSource(character, next)
+            }],
+            ['the chat screen was closed', async () => {
+                await unmount(mounted!)
+                show(next)
+            }],
+        ])('is kept when %s before its message was found', async (_name, leaveAndReturn) => {
+            await open()
+            await vi.waitFor(() => expect(shows(199)).toBe(true))
+            await leaveAndReturn()
+            await vi.waitFor(() => expect(lookups).toHaveLength(2))
+            // The answer to the view that was left.
+            found(0)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            expect(shows(35)).toBe(false)
+            found(1)
+            await vi.waitFor(() => expect(shows(35)).toBe(true))
         })
     })
 
@@ -2887,6 +2908,16 @@ describe('Chats imperative mount lifecycle', () => {
             const distance = scrollParent.scrollTop
             grow(199, 760)
             expect(scrollParent.scrollTop).toBe(distance)
+        })
+
+        test('is the new one when the chat is left after a scroll', async () => {
+            const { scroll, place } = await reopen({ os: 'windows' })
+            await scroll(-300)
+            const { chaId, chats } = (mounted as HarnessInstance).getCurrentCharacter()
+            await unmount(mounted!)
+            mounted = undefined
+            expect(chatScreenState.readAnchor({ characterId: chaId, conversationId: chats[0].id! }))
+                .toEqual({ index: 100, messageId: 'message-id-100', relativeOffset: place + 300, latest: false })
         })
 
         test.each(['windows', 'macos', 'linux', 'android'] as const)('takes every changed position for a scroll on %s', async (os) => {
