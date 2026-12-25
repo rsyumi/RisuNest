@@ -83,7 +83,7 @@
   },
   "productName": "RisuNest",
   "mainBinaryName": "RisuNest",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "identifier": "io.github.rsyumi.risunest",
   "plugins": {
     "updater": {
