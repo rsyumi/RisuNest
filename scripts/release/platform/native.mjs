@@ -13,6 +13,52 @@ function peMachine(bytes) {
   return bytes.readUInt16LE(offset + 4);
 }
 
+// Both Windows app targets use PE32+. Match imported DLLs, not arbitrary
+// strings from bundled assets or diagnostics in the executable.
+export function assertWindowsAppRuntime(bytes) {
+  if (peMachine(bytes) === null) throw new Error("Expected a Windows PE executable.");
+  const pe = bytes.readUInt32LE(0x3c);
+  const optional = pe + 24;
+  const optionalSize = bytes.readUInt16LE(pe + 20);
+  const sections = optional + optionalSize;
+  const sectionCount = bytes.readUInt16LE(pe + 6);
+  const directoryCount = bytes.readUInt32LE(optional + 108);
+  if (bytes.readUInt16LE(optional) !== 0x20b || directoryCount < 2 ||
+      optionalSize < 112 + directoryCount * 8 || sections + sectionCount * 40 > bytes.length)
+    throw new Error("Invalid Windows PE32+ header.");
+
+  function fileOffset(rva, length) {
+    for (let section = sections; section < sections + sectionCount * 40; section += 40) {
+      const delta = rva - bytes.readUInt32LE(section + 12);
+      const raw = bytes.readUInt32LE(section + 20) + delta;
+      if (delta >= 0 && delta + length <= bytes.readUInt32LE(section + 16) && raw + length <= bytes.length)
+        return raw;
+    }
+    throw new Error("Invalid Windows import address.");
+  }
+
+  // Directory index, descriptor size, and DLL name RVA offset for imports and delay imports.
+  for (const [index, stride, nameField] of [[1, 20, 12], [13, 32, 4]]) {
+    if (index >= directoryCount) continue;
+    const directory = optional + 112 + index * 8;
+    const rva = bytes.readUInt32LE(directory);
+    if (!rva && index === 13) continue;
+    const size = bytes.readUInt32LE(directory + 4);
+    const start = fileOffset(rva, size);
+    for (let offset = start; ; offset += stride) {
+      if (offset + stride > start + size) throw new Error("Invalid Windows import table.");
+      const nameRva = bytes.readUInt32LE(offset + nameField);
+      if (!nameRva) break;
+      const name = fileOffset(nameRva, 1);
+      const end = bytes.indexOf(0, name);
+      if (end <= name) throw new Error("Invalid Windows import name.");
+      const dll = bytes.toString("latin1", name, end);
+      if (/^(?:msvcp|vcruntime|concrt|vcomp)\d+\w*\.dll$/i.test(dll))
+        throw new Error(`Windows app requires an unbundled Visual C++ runtime: ${dll}`);
+    }
+  }
+}
+
 function elfMachine(bytes) {
   if (bytes.length < 20 || !bytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])))
     return null;

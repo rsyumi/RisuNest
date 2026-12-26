@@ -17,6 +17,6 @@ The second command encodes a 2048 × 1536 image 24 times without decoding or sco
 | `webp` | libwebp lossy |
 | `444` | JPEGli 4:4:4 with fixed Huffman tables |
 | `420` | JPEGli 4:2:0 with fixed Huffman tables |
-| `444-opt` | JPEGli 4:4:4 with optimized Huffman tables |
+| `444-opt` | JPEGli 4:4:4 with the app's bounded Huffman optimization |
 
-The product uses 4:4:4 for color JPEGs, with optimized tables up to 3,145,728 pixels. Larger images use the fixed tables for streaming. Synthetic inputs do not predict compression across a user's entire library.
+The product uses 4:4:4 for color JPEGs. See the [encoder limits](../../crates/jpegli-encoder/README.md) for the optimized pass and streaming fallback. Synthetic inputs do not predict compression across a user's entire library.

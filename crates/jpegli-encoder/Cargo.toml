@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 links = "risunest_jpegli"
 
+[features]
+static-msvc-runtime = []
+
 [build-dependencies]
 cmake = "0.1.58"
 

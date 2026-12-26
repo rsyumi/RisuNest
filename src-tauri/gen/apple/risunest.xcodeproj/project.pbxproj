@@ -1031,7 +1031,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
-				OTHER_LDFLAGS = "$(inherited) -lc++";
 				ARCHS = (
 					arm64,
 				);
@@ -1099,7 +1098,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
-				OTHER_LDFLAGS = "$(inherited) -lc++";
 				ARCHS = (
 					arm64,
 				);

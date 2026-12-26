@@ -65,7 +65,7 @@ tokio-util = { version = "0.7.19", features = ["io"] }
 libc = { version = "0.2", optional = true }
 hex = "0.4.3"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-jpegli-encoder = { path = "../crates/jpegli-encoder" }
+jpegli-encoder = { path = "../crates/jpegli-encoder", features = ["static-msvc-runtime"] }
 png = "0.18.1"
 zune-jpeg = "0.5.15"
 webp = "0.3.1"
