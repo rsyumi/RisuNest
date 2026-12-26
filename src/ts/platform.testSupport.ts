@@ -35,6 +35,7 @@ export function platformModule(shape: PlatformShape | (() => PlatformShape) = { 
         get isTauriDesktop() { return tauri() && !mobile() },
         get isTauriMacOS() { return tauri() && current().os === 'macos' },
         get isFirefox() { return !!current().firefox },
+        get isDesktopWebKit() { return tauri() && (current().os === 'macos' || current().os === 'linux') },
         get isInStandaloneMode() { return !!current().standalone },
         isIOS: () => ios(),
         getRisuEnvironmentLabel: (): RisuEnvironmentLabel => tauri() ? 'local' : 'web',

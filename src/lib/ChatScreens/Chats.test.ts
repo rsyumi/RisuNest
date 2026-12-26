@@ -981,10 +981,10 @@ describe('Chats imperative mount lifecycle', () => {
     describe('height changes during browser-driven scrolls', () => {
         const growth = 3_000
 
-        async function mountWithPendingRow(rowGrowth = growth) {
+        async function mountWithPendingRow(rowGrowth = growth, props: { onScrollMove?: () => void } = {}) {
             chatMountProbe.holdDisplay = true
             const messages = Array.from({ length: 3 }, (_, index) => makeMessage(index))
-            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
+            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages), ...props } })
             await vi.waitFor(() => expect(chatMountProbe.pendingDisplays.size).toBe(2))
             const anchor = target.querySelector<HTMLElement>('[data-chat-index="1"]')!
             chatMountProbe.pendingDisplays.get(chatMountProbe.mounts.find(row => row.index === 1)!.instanceId)!()
@@ -1065,6 +1065,92 @@ describe('Chats imperative mount lifecycle', () => {
             if (corrected) expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: size, behavior: 'instant' })
             else expect(scrollBy).not.toHaveBeenCalled()
             expect(anchor.getBoundingClientRect().top).toBe(offset + 30 + (shifted && !corrected ? size : 0))
+        })
+
+        describe('in an engine that scrolls outside the page', () => {
+            /**
+             * WebKit keeps a place of its own. A scroll by the page moves it by the same distance and replaces a step that the
+             * page was not told yet. WebKit tells the page its place only when it scrolls by itself.
+             */
+            async function mountBesideEngine(os: PlatformShape['os'], size = growth) {
+                platform.shape = { runtime: 'tauri', os }
+                const onScrollMove = vi.fn()
+                const { anchor, growing, settleGrowing, scrollParent, place, scrollTo } = await mountWithPendingRow(size, { onScrollMove })
+                place(anchor, () => 100 - (growing.dataset.chatHeightPending ? 0 : size) - scrollParent.scrollTop, () => 400)
+                const engine = { top: 0, smooth: 0 }
+                scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0, behavior }: ScrollToOptions) => {
+                    engine.top = Math.min(0, engine.top + top)
+                    if (behavior !== 'smooth') scrollParent.scrollTop = Math.min(0, scrollParent.scrollTop + top)
+                    else {
+                        engine.smooth++
+                        setTimeout(() => scrollTo(engine.top), 16)
+                    }
+                })
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+                onTestFinished(() => { vi.useRealTimers(); platform.shape = { runtime: 'web', os: 'windows' } })
+                const turn = (deltaY: number, told = true) => {
+                    scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY }))
+                    engine.top = Math.min(0, engine.top + deltaY)
+                    if (told) scrollTo(engine.top)
+                }
+                return { anchor, engine, onScrollMove, scrollParent, scrollTo, settleGrowing, turn }
+            }
+
+            test('takes over the last step of the wheel that a correction hid from the page', async () => {
+                const { engine, scrollParent, settleGrowing, turn } = await mountBesideEngine('macos')
+                turn(-300)
+                turn(120)
+                turn(120, false)
+                settleGrowing()
+                expect(scrollParent.scrollTop).toBe(engine.top - 120)
+                await vi.advanceTimersByTimeAsync(1_000)
+                expect(engine.top).toBe(-60 - growth)
+                expect(scrollParent.scrollTop).toBe(engine.top)
+            })
+
+            // WebKit would lose a part of the next step.
+            test('does not ask for the place between the steps of a slow turn', async () => {
+                const { engine, settleGrowing, turn } = await mountBesideEngine('macos')
+                turn(-300)
+                settleGrowing()
+                for (let step = 0; step < 4; step++) {
+                    await vi.advanceTimersByTimeAsync(200)
+                    expect(engine.smooth).toBe(0)
+                    turn(40)
+                }
+                await vi.advanceTimersByTimeAsync(1_000)
+                expect(engine.smooth).toBe(1)
+            })
+
+            test.each([0, 0.4])('keeps the place of the reader when less than a pixel was hidden (%d px)', async hidden => {
+                const { anchor, engine, onScrollMove, scrollParent, settleGrowing, turn } = await mountBesideEngine('macos')
+                turn(-300)
+                turn(120)
+                turn(hidden, false)
+                settleGrowing()
+                const offset = anchor.getBoundingClientRect().top
+                onScrollMove.mockClear()
+                await vi.advanceTimersByTimeAsync(1_000)
+                expect(engine.smooth).toBe(1)
+                expect(anchor.getBoundingClientRect().top).toBeCloseTo(offset - hidden)
+                expect(scrollParent.scrollTop).toBe(engine.top)
+                expect(onScrollMove).not.toHaveBeenCalled()
+            })
+
+            test.each([
+                { name: 'in an engine that tells every step', os: 'windows', input: new WheelEvent('wheel', { deltaY: -300 }), size: growth, top: -300 },
+                { name: 'without a turn of the wheel', os: 'macos', input: new Event('touchmove'), size: growth, top: -300 },
+                { name: 'at the end of the chat', os: 'macos', input: new WheelEvent('wheel', { deltaY: -200 }), size: -200, top: -200 },
+            ] as const)('does not scroll by itself $name', async ({ os, input, size, top }) => {
+                const { engine, scrollParent, scrollTo, settleGrowing } = await mountBesideEngine(os, size)
+                scrollParent.dispatchEvent(input)
+                engine.top = top
+                scrollTo(top)
+                settleGrowing()
+                expect(scrollParent.scrollTop).toBe(top - size)
+                await vi.advanceTimersByTimeAsync(1_000)
+                expect(engine.smooth).toBe(0)
+            })
         })
 
         test('leaves scrolls after a touch scroll has stopped alone', async () => {
