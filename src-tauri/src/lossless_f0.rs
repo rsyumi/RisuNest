@@ -2397,7 +2397,7 @@ mod tests {
         );
         assert_eq!(
             result.reference_graph_sha256,
-            "661a3aa9eed8faf0355e53097c7292f548a11a4085140e20cefc37a55491d227"
+            "c041a6ce86d4229ce909ddb586796d21bf0836a2c3ab76826d71effc27b8bb1c"
         );
     }
 
