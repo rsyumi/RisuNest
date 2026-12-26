@@ -117,15 +117,16 @@ describe('received display settings', () => {
         expect(get(sideBarSize)).toBe(2)
     })
 
-    it('flushes a direct display change from an older peer into the active appearance preset', async () => {
+    it('applies display effects for received display fields without mutating appearancePresets', async () => {
         Object.assign(mocks.database, {
-            customCSS: '.from-older-peer {}',
+            customCSS: '.from-remote {}',
             appearancePresetId: 0,
-            appearancePresets: [{ name: 'Default', customCSS: '.before {}' }],
+            appearancePresets: [{ id: 'preset-1', name: 'Default', customCSS: '.before {}' }],
         })
 
         await applyReceivedDisplaySettings(new Set(['customCSS']))
 
-        expect((mocks.database as any).appearancePresets[0].customCSS).toBe('.from-older-peer {}')
+        expect(mocks.updateTextThemeAndCSS).toHaveBeenCalledOnce()
+        expect((mocks.database as any).appearancePresets[0].customCSS).toBe('.before {}')
     })
 })

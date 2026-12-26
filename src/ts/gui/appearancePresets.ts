@@ -1,6 +1,13 @@
+import { v4 } from 'uuid'
 import type { Database } from '../storage/database.svelte'
 import type { ColorScheme } from './colorscheme'
 import { safeStructuredClone } from '../safeStructuredClone'
+import { canonicalClone, canonicalValuesEqual } from '../storage/saveCoordinatorHelpers'
+import {
+    LastPresetRemovalError,
+    assertPresetNames,
+    type PresetListExpectation,
+} from '../storage/presetWorkingSetOperations'
 
 export interface AppearanceCustomTextTheme {
     FontColorStandard: string
@@ -12,6 +19,7 @@ export interface AppearanceCustomTextTheme {
 }
 
 export interface AppearancePreset {
+    id: string
     name: string
     theme: string
     guiHTML: string
@@ -49,7 +57,7 @@ export interface AppearancePreset {
     useLegacyGUI: boolean
 }
 
-export type AppearancePresetField = Exclude<keyof AppearancePreset, 'name'>
+export type AppearancePresetField = Exclude<keyof AppearancePreset, 'id' | 'name'>
 
 export const APPEARANCE_PRESET_FIELDS: readonly AppearancePresetField[] = [
     'theme',
@@ -92,7 +100,7 @@ export const APPEARANCE_PRESET_FIELD_SET: ReadonlySet<string> = new Set(APPEARAN
 
 export const APPEARANCE_PRESET_FILE_VERSION = 1
 export const APPEARANCE_PRESET_FILE_TYPE = 'risunest-appearance-preset'
-const MAX_IMPORTED_BACKGROUND_BYTES = 25 * 1024 * 1024
+export const MAX_APPEARANCE_BACKGROUND_BYTES = 25 * 1024 * 1024
 const RADIUS_MIN = 0
 const RADIUS_MAX = 1.5
 
@@ -104,7 +112,7 @@ export interface ExportedAppearanceBackground {
 export interface AppearancePresetExportFile {
     version: typeof APPEARANCE_PRESET_FILE_VERSION
     type: typeof APPEARANCE_PRESET_FILE_TYPE
-    preset: AppearancePreset
+    preset: Omit<AppearancePreset, 'id'>
     backgroundImage?: ExportedAppearanceBackground
 }
 
@@ -173,6 +181,24 @@ const DEFAULT_CUSTOM_TEXT_THEME: AppearanceCustomTextTheme = {
 
 const DEFAULT_QUOTES_DATA: readonly [string, string, string, string] = ['\u201c', '\u201d', '\u2018', '\u2019']
 
+type Snapshot = Record<string, unknown>
+
+interface AppearanceIdentityState {
+    /** Stable ID of the appearance preset currently mirrored onto `db`'s display fields. */
+    presetId: string | undefined
+    /** Last flushed or derived mirror field values for `presetId`. */
+    snapshot: Snapshot
+    /** Copy of the inputs the mirrors were last derived from. */
+    applied: unknown
+}
+
+const appearanceIdentityStates = new WeakMap<AppearancePresetStateLike, AppearanceIdentityState>()
+
+const clone = <T>(value: T): T => (value === undefined ? value : safeStructuredClone(value))
+const asRecord = (value: AppearancePresetStateLike): Snapshot => value as unknown as Snapshot
+const equal = (left: unknown, right: unknown): boolean =>
+    left === undefined || right === undefined ? left === right : canonicalValuesEqual(left, right)
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -240,9 +266,33 @@ function normalizedPresetName(name: unknown, fallback: string): string {
     return fallback
 }
 
+function normalizedPresetId(id: unknown): string {
+    return typeof id === 'string' && id.trim().length > 0 ? id : v4()
+}
+
+function snapshotPresetFields(source: AppearancePreset): Snapshot {
+    const record = source as unknown as Snapshot
+    return Object.fromEntries(APPEARANCE_PRESET_FIELDS.map((field) => [field, clone(record[field])]))
+}
+
+function snapshotLiveFields(db: AppearancePresetStateLike, fallback?: AppearancePreset): Snapshot {
+    const normalized = createAppearancePreset('Default', db)
+    const live = asRecord(db)
+    const fallbackRecord = fallback as unknown as Snapshot | undefined
+    const normalizedRecord = normalized as unknown as Snapshot
+    return Object.fromEntries(
+        APPEARANCE_PRESET_FIELDS.map((field) => {
+            if (Object.hasOwn(live, field) && live[field] !== undefined) {
+                return [field, clone(normalizedRecord[field])]
+            }
+            return [field, clone(fallbackRecord ? fallbackRecord[field] : normalizedRecord[field])]
+        }),
+    )
+}
+
 export function createAppearancePreset(
     name = 'Default',
-    source: Partial<AppearancePresetStateLike> = {},
+    source: Partial<AppearancePresetStateLike> & { id?: unknown } = {},
 ): AppearancePreset {
     const colorSchemeName = asString(source.colorSchemeName, 'default')
     const colorScheme = normalizeColorScheme(source.colorScheme, DEFAULT_COLOR_SCHEME)
@@ -251,6 +301,7 @@ export function createAppearancePreset(
         colorSchemeName === 'custom' ? colorScheme : DEFAULT_COLOR_SCHEME,
     )
     return {
+        id: normalizedPresetId(source.id),
         name: normalizedPresetName(name, 'Default'),
         theme: asString(source.theme, ''),
         guiHTML: asString(source.guiHTML, ''),
@@ -296,33 +347,58 @@ export function captureAppearancePresetFromDatabase(
     return createAppearancePreset(name, db)
 }
 
-function appearancePresetsEqual(left: AppearancePreset, right: AppearancePreset): boolean {
-    return JSON.stringify(left) === JSON.stringify(right)
-}
-
 /**
  * Ensures `appearancePresets` is a normalized array and `appearancePresetId` is in range.
- * An empty array stays empty (lazy initialization) so untouched databases incur no cross-field
- * writes or extra storage until the user creates, renames, duplicates, or imports a preset.
+ * Mutates valid preset entries in place to preserve object references for reactive views and
+ * drag-and-drop identity checks. An empty array stays empty (lazy initialization) so untouched
+ * databases incur no cross-field writes or extra storage until the user creates, renames,
+ * duplicates, or imports a preset.
  */
 export function normalizeAppearancePresetState<T extends AppearancePresetStateLike>(state: T): T {
     if (!Array.isArray(state.appearancePresets) || state.appearancePresets.length === 0) {
-        state.appearancePresets = []
-        state.appearancePresetId = 0
+        if (!Array.isArray(state.appearancePresets) || state.appearancePresets.length !== 0) {
+            state.appearancePresets = []
+        }
+        if (state.appearancePresetId !== 0) {
+            state.appearancePresetId = 0
+        }
         return state
     }
 
-    state.appearancePresets = state.appearancePresets.map((preset, index) => {
-        const record = isRecord(preset) ? (preset as Partial<AppearancePresetStateLike> & { name?: unknown }) : {}
+    const usedIds = new Set<string>()
+    for (let index = 0; index < state.appearancePresets.length; index++) {
+        const raw = state.appearancePresets[index]
         const fallbackName = index === 0 ? 'Default' : `Preset ${index + 1}`
-        return createAppearancePreset(normalizedPresetName(record.name, fallbackName), record)
-    })
+        const record = isRecord(raw) ? (raw as Partial<AppearancePresetStateLike> & { id?: unknown; name?: unknown }) : {}
+        const normalized = createAppearancePreset(normalizedPresetName(record.name, fallbackName), record)
+        if (usedIds.has(normalized.id)) {
+            normalized.id = v4()
+        }
+        usedIds.add(normalized.id)
+
+        if (!isRecord(raw)) {
+            state.appearancePresets[index] = normalized
+            continue
+        }
+
+        if (raw.id !== normalized.id) raw.id = normalized.id
+        if (raw.name !== normalized.name) raw.name = normalized.name
+        const normalizedRecord = normalized as unknown as Snapshot
+        for (const field of APPEARANCE_PRESET_FIELDS) {
+            if (!equal(raw[field], normalizedRecord[field])) {
+                raw[field] = clone(normalizedRecord[field])
+            }
+        }
+    }
 
     const requested =
         typeof state.appearancePresetId === 'number' && Number.isInteger(state.appearancePresetId)
             ? state.appearancePresetId
             : 0
-    state.appearancePresetId = Math.min(Math.max(requested, 0), state.appearancePresets.length - 1)
+    const clamped = Math.min(Math.max(requested, 0), state.appearancePresets.length - 1)
+    if (state.appearancePresetId !== clamped) {
+        state.appearancePresetId = clamped
+    }
     return state
 }
 
@@ -334,37 +410,142 @@ export function ensureAppearancePresets<T extends AppearancePresetStateLike>(sta
     normalizeAppearancePresetState(state)
     const list = state.appearancePresets as AppearancePreset[]
     if (list.length === 0) {
-        list.push(captureAppearancePresetFromDatabase(state, 'Default'))
+        const created = captureAppearancePresetFromDatabase(state, 'Default')
+        list.push(created)
         state.appearancePresetId = 0
+        const presetFields = snapshotPresetFields(created)
+        appearanceIdentityStates.set(state, {
+            presetId: created.id,
+            snapshot: presetFields,
+            applied: canonicalClone({ id: created.id, preset: presetFields }),
+        })
     }
     return list
 }
 
+function getOrCreateAppearanceIdentityState(
+    db: AppearancePresetStateLike,
+    activePreset: AppearancePreset,
+    initializeSnapshotFromPreset: boolean,
+): AppearanceIdentityState {
+    let current = appearanceIdentityStates.get(db)
+    if (!current) {
+        current = {
+            presetId: activePreset.id,
+            snapshot: initializeSnapshotFromPreset
+                ? snapshotPresetFields(activePreset)
+                : snapshotLiveFields(db, activePreset),
+            applied: undefined,
+        }
+        appearanceIdentityStates.set(db, current)
+    }
+    return current
+}
+
 /**
- * Flushes live edits made on `db`'s appearance fields back into the active preset.
+ * Flushes only locally edited appearance fields on `db` back into the preset tracked as currently
+ * mirrored (by stable ID, not blindly by `appearancePresetId`), mutating fields in place.
  * No-ops when no presets have been materialized yet so unused databases avoid extra root writes.
- * Returns true if the active preset changed.
+ * Returns true if the tracked preset changed.
  */
 export function flushActiveAppearancePreset(db: AppearancePresetStateLike): boolean {
     if (!Array.isArray(db.appearancePresets) || db.appearancePresets.length === 0) {
         return false
     }
-    const index =
-        typeof db.appearancePresetId === 'number' && Number.isInteger(db.appearancePresetId)
-            ? Math.min(Math.max(db.appearancePresetId, 0), db.appearancePresets.length - 1)
-            : 0
-    if (db.appearancePresetId !== index) {
-        db.appearancePresetId = index
+    normalizeAppearancePresetState(db)
+    const presets = db.appearancePresets as AppearancePreset[]
+    const activePreset = presets[db.appearancePresetId ?? 0]
+    if (!activePreset) return false
+
+    const current = getOrCreateAppearanceIdentityState(db, activePreset, true)
+    const target = current.presetId ? presets.find((preset) => preset.id === current.presetId) : undefined
+    if (!target) return false
+
+    const liveFields = snapshotLiveFields(db, target)
+    const targetRecord = target as unknown as Snapshot
+    let changed = false
+    for (const field of APPEARANCE_PRESET_FIELDS) {
+        const value = liveFields[field]
+        if (!equal(value, current.snapshot[field])) {
+            targetRecord[field] = clone(value)
+            current.snapshot[field] = clone(value)
+            changed = true
+        }
     }
-    const current = db.appearancePresets[index]
-    const currentName = isRecord(current) ? normalizedPresetName(current.name, index === 0 ? 'Default' : `Preset ${index + 1}`) : 'Default'
-    const normalizedCurrent = createAppearancePreset(currentName, isRecord(current) ? (current as Partial<AppearancePresetStateLike>) : {})
-    const captured = captureAppearancePresetFromDatabase(db, currentName)
-    if (appearancePresetsEqual(normalizedCurrent, captured)) {
+    if (changed) {
+        current.applied = canonicalClone({ id: target.id, preset: snapshotPresetFields(target) })
+    }
+    return changed
+}
+
+/**
+ * Derives `db`'s display mirror fields from the currently selected appearance preset when presets
+ * are materialized, matching how `deriveEffectivePresetMirrors` prevents remote or out-of-band
+ * preset changes from being overwritten by stale local mirrors on the next capture.
+ * Returns true if any mirror field on `db` changed.
+ */
+export function deriveEffectiveAppearanceMirrors(db: AppearancePresetStateLike): boolean {
+    normalizeAppearancePresetState(db)
+    if (!Array.isArray(db.appearancePresets) || db.appearancePresets.length === 0) {
+        appearanceIdentityStates.delete(db)
         return false
     }
-    db.appearancePresets[index] = captured
-    return true
+
+    const presets = db.appearancePresets as AppearancePreset[]
+    const preset = presets[db.appearancePresetId ?? 0]
+    if (!preset) {
+        appearanceIdentityStates.delete(db)
+        return false
+    }
+
+    const current = getOrCreateAppearanceIdentityState(db, preset, false)
+    const presetFields = snapshotPresetFields(preset)
+    const applied = { id: preset.id, preset: presetFields }
+    const live = asRecord(db)
+
+    if (
+        equal(applied, current.applied) &&
+        APPEARANCE_PRESET_FIELDS.every((field) => equal(live[field], current.snapshot[field]))
+    ) {
+        current.presetId = preset.id
+        return false
+    }
+
+    let changed = false
+    for (const field of APPEARANCE_PRESET_FIELDS) {
+        const nextValue = presetFields[field]
+        if (!equal(live[field], nextValue)) {
+            live[field] = clone(nextValue)
+            changed = true
+        }
+    }
+    current.presetId = preset.id
+    current.applied = canonicalClone(applied)
+    current.snapshot = presetFields
+    return changed
+}
+
+/**
+ * Prepares imported appearance preset state before installing a database snapshot: ensures unique
+ * IDs, folds imported live display fields into the active preset when presets exist, and resets
+ * the mirror tracking state.
+ */
+export function prepareImportedAppearanceState(db: AppearancePresetStateLike): void {
+    appearanceIdentityStates.delete(db)
+    normalizeAppearancePresetState(db)
+    if (!Array.isArray(db.appearancePresets) || db.appearancePresets.length === 0) {
+        return
+    }
+    const active = (db.appearancePresets as AppearancePreset[])[db.appearancePresetId ?? 0]
+    if (!active) return
+    const live = asRecord(db)
+    const normalizedLive = createAppearancePreset(active.name, db) as unknown as Snapshot
+    const activeRecord = active as unknown as Snapshot
+    for (const field of APPEARANCE_PRESET_FIELDS) {
+        if (Object.hasOwn(live, field) && live[field] !== undefined) {
+            activeRecord[field] = clone(normalizedLive[field])
+        }
+    }
 }
 
 /**
@@ -372,40 +553,11 @@ export function flushActiveAppearancePreset(db: AppearancePresetStateLike): bool
  */
 export function applyAppearancePresetToDatabase(db: AppearancePresetStateLike, preset: AppearancePreset): void {
     const normalized = createAppearancePreset(preset.name, preset)
-    db.theme = normalized.theme
-    db.guiHTML = normalized.guiHTML
-    db.customCSS = normalized.customCSS
-    db.waifuWidth = normalized.waifuWidth
-    db.waifuWidth2 = normalized.waifuWidth2
-    db.colorSchemeName = normalized.colorSchemeName
-    db.colorScheme = safeStructuredClone(normalized.colorScheme)
-    db.customColorScheme = safeStructuredClone(normalized.customColorScheme)
-    db.textTheme = normalized.textTheme
-    db.customTextTheme = safeStructuredClone(normalized.customTextTheme)
-    db.font = normalized.font
-    db.customFont = normalized.customFont
-    db.radiusScale = normalized.radiusScale
-    db.customBackground = normalized.customBackground
-    db.roundIcons = normalized.roundIcons
-    db.textScreenColor = normalized.textScreenColor
-    db.textBorder = normalized.textBorder
-    db.textScreenRounded = normalized.textScreenRounded
-    db.textScreenBorder = normalized.textScreenBorder
-    db.unformatQuotes = normalized.unformatQuotes
-    db.blockquoteStyling = normalized.blockquoteStyling
-    db.customQuotes = normalized.customQuotes
-    db.customQuotesData = [...normalized.customQuotesData] as [string, string, string, string]
-    db.zoomsize = normalized.zoomsize
-    db.lineHeight = normalized.lineHeight
-    db.iconsize = normalized.iconsize
-    db.textAreaSize = normalized.textAreaSize
-    db.textAreaTextSize = normalized.textAreaTextSize
-    db.sideBarSize = normalized.sideBarSize
-    db.assetWidth = normalized.assetWidth
-    db.animationSpeed = normalized.animationSpeed
-    db.menuSideBar = normalized.menuSideBar
-    db.betaMobileGUI = normalized.betaMobileGUI
-    db.useLegacyGUI = normalized.useLegacyGUI
+    const live = asRecord(db)
+    const record = normalized as unknown as Snapshot
+    for (const field of APPEARANCE_PRESET_FIELDS) {
+        live[field] = clone(record[field])
+    }
 }
 
 /**
@@ -434,18 +586,29 @@ export async function applyAppearanceRuntimeEffects(): Promise<void> {
     updateGuisize()
 }
 
+function assertExpectedPresets(db: AppearancePresetStateLike, expectedNames?: PresetListExpectation): void {
+    if (!expectedNames) return
+    const current = Array.isArray(db.appearancePresets) ? (db.appearancePresets as AppearancePreset[]) : []
+    assertPresetNames(current, expectedNames)
+}
+
 function getPresets(db: Database): AppearancePreset[] {
     return ensureAppearancePresets(db)
 }
 
-export async function selectAppearancePreset(db: Database, index: number): Promise<boolean> {
+export async function selectAppearancePreset(
+    db: Database,
+    index: number,
+    expectedNames?: PresetListExpectation,
+): Promise<boolean> {
+    assertExpectedPresets(db, expectedNames)
+    flushActiveAppearancePreset(db)
     const presets = getPresets(db)
     if (!Number.isInteger(index) || index < 0 || index >= presets.length) return false
-    flushActiveAppearancePreset(db)
     const target = presets[index]
     if (!target) return false
     db.appearancePresetId = index
-    applyAppearancePresetToDatabase(db, target)
+    deriveEffectiveAppearanceMirrors(db)
     await applyAppearanceRuntimeEffects()
     return true
 }
@@ -458,12 +621,18 @@ export function addAppearancePreset(db: Database, name = 'New Preset'): number {
     return presets.length - 1
 }
 
-export function duplicateAppearancePreset(db: Database, index: number, copySuffix = ' (Copy)'): number {
+export function duplicateAppearancePreset(
+    db: Database,
+    index: number,
+    copySuffix = ' (Copy)',
+    expectedNames?: PresetListExpectation,
+): number {
+    assertExpectedPresets(db, expectedNames)
     flushActiveAppearancePreset(db)
     const presets = getPresets(db)
     const source = presets[index]
     if (!source) return -1
-    const duplicated = createAppearancePreset(`${source.name}${copySuffix}`, source)
+    const duplicated = createAppearancePreset(`${source.name}${copySuffix}`, { ...source, id: v4() })
     const insertAt = index + 1
     presets.splice(insertAt, 0, duplicated)
     if (db.appearancePresetId >= insertAt) {
@@ -472,7 +641,13 @@ export function duplicateAppearancePreset(db: Database, index: number, copySuffi
     return insertAt
 }
 
-export function renameAppearancePreset(db: Database, index: number, name: string): boolean {
+export function renameAppearancePreset(
+    db: Database,
+    index: number,
+    name: string,
+    expectedNames?: PresetListExpectation,
+): boolean {
+    assertExpectedPresets(db, expectedNames)
     const trimmed = name.trim()
     if (!trimmed) return false
     const presets = getPresets(db)
@@ -482,7 +657,13 @@ export function renameAppearancePreset(db: Database, index: number, name: string
     return true
 }
 
-export function moveAppearancePreset(db: Database, from: number, to: number): boolean {
+export function moveAppearancePreset(
+    db: Database,
+    from: number,
+    to: number,
+    expectedNames?: PresetListExpectation,
+): boolean {
+    assertExpectedPresets(db, expectedNames)
     flushActiveAppearancePreset(db)
     const presets = getPresets(db)
     if (
@@ -511,18 +692,26 @@ export function moveAppearancePreset(db: Database, from: number, to: number): bo
     return true
 }
 
-export async function removeAppearancePreset(db: Database, index: number): Promise<boolean> {
+export async function removeAppearancePreset(
+    db: Database,
+    index: number,
+    expectedNames?: PresetListExpectation,
+): Promise<boolean> {
+    assertExpectedPresets(db, expectedNames)
     flushActiveAppearancePreset(db)
     const presets = getPresets(db)
-    if (presets.length <= 1 || !Number.isInteger(index) || index < 0 || index >= presets.length) {
-        return false
+    if (presets.length <= 1) {
+        throw new LastPresetRemovalError()
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= presets.length) {
+        throw new Error(`Appearance preset index ${index} is out of bounds`)
     }
     const removingActive = index === db.appearancePresetId
     presets.splice(index, 1)
     if (removingActive) {
         const nextIndex = Math.min(index, presets.length - 1)
         db.appearancePresetId = nextIndex
-        applyAppearancePresetToDatabase(db, presets[nextIndex])
+        deriveEffectiveAppearanceMirrors(db)
         await applyAppearanceRuntimeEffects()
     } else if (index < db.appearancePresetId) {
         db.appearancePresetId -= 1
@@ -545,8 +734,12 @@ function base64ToBytes(encoded: string): Uint8Array {
     if (!normalized || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
         throw new Error('Invalid base64 background image data.')
     }
-    const estimatedBytes = Math.floor((normalized.length * 3) / 4)
-    if (estimatedBytes > MAX_IMPORTED_BACKGROUND_BYTES) {
+    const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0
+    const decodedBytes = (normalized.length / 4) * 3 - padding
+    if (decodedBytes <= 0) {
+        throw new Error('Invalid base64 background image data.')
+    }
+    if (decodedBytes > MAX_APPEARANCE_BACKGROUND_BYTES) {
         throw new Error('Background image exceeds maximum allowed size.')
     }
     const binary = atob(normalized)
@@ -589,7 +782,7 @@ export async function serializeAppearancePresetForExport(
     preset: AppearancePreset,
     readBackgroundBytes?: (assetPath: string) => Promise<Uint8Array | null | undefined>,
 ): Promise<string> {
-    const normalized = createAppearancePreset(preset.name, preset)
+    const { id: _id, ...normalized } = createAppearancePreset(preset.name, preset)
     const backgroundPath = normalized.customBackground
     normalized.customBackground = ''
 
@@ -599,13 +792,20 @@ export async function serializeAppearancePresetForExport(
         preset: normalized,
     }
 
-    if (backgroundPath && readBackgroundBytes) {
+    if (backgroundPath) {
+        if (!readBackgroundBytes) {
+            throw new Error('Background image reader is required to export a preset with a custom background.')
+        }
         const bytes = await readBackgroundBytes(backgroundPath)
-        if (bytes && bytes.byteLength > 0) {
-            payload.backgroundImage = {
-                mime: detectImageMime(bytes),
-                dataBase64: bytesToBase64(bytes),
-            }
+        if (!bytes || bytes.byteLength === 0) {
+            throw new Error('Background image asset could not be read.')
+        }
+        if (bytes.byteLength > MAX_APPEARANCE_BACKGROUND_BYTES) {
+            throw new Error('Background image exceeds maximum allowed size.')
+        }
+        payload.backgroundImage = {
+            mime: detectImageMime(bytes),
+            dataBase64: bytesToBase64(bytes),
         }
     }
 
@@ -635,7 +835,7 @@ export async function parseAppearancePresetImport(
     const rawPreset = parsed.preset as Partial<AppearancePresetStateLike> & { name?: unknown }
     const imported = createAppearancePreset(
         normalizedPresetName(rawPreset.name, 'Imported Preset'),
-        rawPreset,
+        { ...rawPreset, id: v4() },
     )
     // Never accept an unverified internal asset path from an external file.
     imported.customBackground = ''
@@ -645,15 +845,25 @@ export async function parseAppearancePresetImport(
             throw new Error('Invalid background image in appearance preset file.')
         }
         const bytes = base64ToBytes(parsed.backgroundImage.dataBase64)
-        if (bytes.byteLength > 0 && saveBackgroundBytes) {
-            imported.customBackground = await saveBackgroundBytes(bytes)
+        if (!saveBackgroundBytes) {
+            throw new Error('Background image writer is required to import a preset with a background image.')
         }
+        const savedPath = await saveBackgroundBytes(bytes)
+        if (typeof savedPath !== 'string' || savedPath.trim().length === 0) {
+            throw new Error('Failed to save background image.')
+        }
+        imported.customBackground = savedPath
     }
 
     return imported
 }
 
-export async function downloadAppearancePreset(db: Database, index: number): Promise<string | null> {
+export async function downloadAppearancePreset(
+    db: Database,
+    index: number,
+    expectedNames?: PresetListExpectation,
+): Promise<string | null> {
+    assertExpectedPresets(db, expectedNames)
     flushActiveAppearancePreset(db)
     const preset =
         Array.isArray(db.appearancePresets) && db.appearancePresets.length > 0
@@ -663,15 +873,9 @@ export async function downloadAppearancePreset(db: Database, index: number): Pro
               : undefined
     if (!preset) return null
     const [{ downloadFile, readImage }] = await Promise.all([import('../globalApi.svelte')])
-    const json = await serializeAppearancePresetForExport(preset, async (assetPath) => {
-        try {
-            return await readImage(assetPath)
-        } catch {
-            return null
-        }
-    })
-    await downloadFile(getAppearancePresetDownloadName(preset.name), json)
-    return preset.name
+    const json = await serializeAppearancePresetForExport(preset, (assetPath) => readImage(assetPath))
+    const saved = await downloadFile(getAppearancePresetDownloadName(preset.name), json)
+    return saved ? preset.name : null
 }
 
 export async function importAppearancePresetFile(db: Database): Promise<AppearancePreset | null> {

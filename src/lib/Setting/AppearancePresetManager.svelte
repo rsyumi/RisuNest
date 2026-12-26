@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { onMount } from 'svelte'
     import HardDriveUploadIcon from '@lucide/svelte/icons/hard-drive-upload'
     import PlusIcon from '@lucide/svelte/icons/plus'
     import SearchIcon from '@lucide/svelte/icons/search'
@@ -13,7 +14,6 @@
         captureAppearancePresetFromDatabase,
         downloadAppearancePreset,
         duplicateAppearancePreset,
-        ensureAppearancePresets,
         flushActiveAppearancePreset,
         importAppearancePresetFile,
         moveAppearancePreset,
@@ -22,8 +22,10 @@
         selectAppearancePreset,
         type AppearancePreset,
     } from 'src/ts/gui/appearancePresets'
+    import { PresetListChangedError, capturePresetNames } from 'src/ts/storage/presetWorkingSetOperations'
     import { RISU_APPEARANCE_PRESET_DRAG_TYPE } from 'src/ts/dragTypes'
     import PresetListPopup, { type PresetGuard, type PresetListActions } from '../UI/PresetListPopup.svelte'
+    import { reportPresetOperation } from './presetOperation'
 
     interface Props {
         close: () => void
@@ -37,8 +39,6 @@
     let query = $state('')
     let needle = $derived(query.trim().toLocaleLowerCase())
 
-    const ensureList = (): AppearancePreset[] => ensureAppearancePresets(DBState.db)
-
     let visiblePresets = $derived<AppearancePreset[]>(
         DBState.db.appearancePresets?.length
             ? DBState.db.appearancePresets
@@ -46,8 +46,11 @@
     )
     let activeIndex = $derived(DBState.db.appearancePresets?.length ? DBState.db.appearancePresetId : 0)
 
-    // Keep the active preset synchronized with live edits when opening the manager.
-    $effect(() => {
+    const snapshot = () => capturePresetNames(DBState.db.appearancePresets ?? [])
+    const run = (operation: () => Promise<unknown>) =>
+        reportPresetOperation(operation, () => alertError(language.presetActionFailed))
+
+    onMount(() => {
         flushActiveAppearancePreset(DBState.db)
     })
 
@@ -74,35 +77,48 @@
 
     const actions: PresetListActions = {
         async rename(index) {
-            const list = ensureList()
-            const previous = list[index]?.name ?? ''
+            const expected = snapshot()
+            const previous = visiblePresets[index]?.name ?? ''
             const name = (await alertInput(language.renamePreset, [], previous))?.trim()
             if (!name || name === previous) return false
-            if (!renameAppearancePreset(DBState.db, index, name)) return false
+            let renamed = false
+            if (!(await run(async () => {
+                renamed = renameAppearancePreset(DBState.db, index, name, expected)
+            }))) return false
+            if (!renamed) return false
             alertToast(language.presetRenamed(previous, name))
             return true
         },
         async duplicate(index) {
-            const added = duplicateAppearancePreset(DBState.db, index)
+            const expected = snapshot()
+            let added = -1
+            if (!(await run(async () => {
+                added = duplicateAppearancePreset(DBState.db, index, ' (Copy)', expected)
+            }))) return false
             if (added < 0) return false
             const name = DBState.db.appearancePresets[added]?.name
             if (name !== undefined) alertToast(language.presetDuplicated(name))
             return true
         },
         async remove(index) {
-            const list = ensureList()
-            if (list.length <= 1) {
-                alertError(language.errors.onlyOneChat)
+            if (visiblePresets.length <= 1) {
+                alertError(appearanceText.cannotDeleteLast)
                 return false
             }
-            const name = list[index]?.name ?? ''
+            const expected = snapshot()
+            const name = visiblePresets[index]?.name ?? ''
             if (!(await alertConfirm(`${language.removeConfirm}${name}`))) return false
-            if (!(await removeAppearancePreset(DBState.db, index))) return false
+            if (!(await run(() => removeAppearancePreset(DBState.db, index, expected)))) return false
             alertToast(language.presetDeleted(name))
             return true
         },
         async move(from, to) {
-            return moveAppearancePreset(DBState.db, from, to)
+            const expected = snapshot()
+            let moved = false
+            if (!(await run(async () => {
+                moved = moveAppearancePreset(DBState.db, from, to, expected)
+            }))) return false
+            return moved
         },
     }
 
@@ -111,23 +127,29 @@
             close()
             return
         }
-        if (await selectAppearancePreset(DBState.db, index)) {
-            close()
-        }
+        const expected = snapshot()
+        let selected = false
+        if (!(await run(async () => {
+            selected = await selectAppearancePreset(DBState.db, index, expected)
+        }))) return
+        if (selected) close()
     }
 
     async function addNew() {
-        addAppearancePreset(DBState.db, appearanceText.newPresetName)
+        await run(async () => {
+            addAppearancePreset(DBState.db, appearanceText.newPresetName)
+        })
     }
 
     async function exportPreset(index: number) {
+        const expected = snapshot()
         try {
-            const name = await downloadAppearancePreset(DBState.db, index)
+            const name = await downloadAppearancePreset(DBState.db, index, expected)
             if (name) {
                 alertToast(format(appearanceText.exported, name))
             }
-        } catch {
-            alertError(appearanceText.exportError)
+        } catch (error) {
+            alertError(error instanceof PresetListChangedError ? language.presetActionFailed : appearanceText.exportError)
         }
     }
 
@@ -146,7 +168,7 @@
 <PresetListPopup
     title={appearanceText.title}
     {close}
-    list={ensureList}
+    list={() => visiblePresets}
     presets={visiblePresets}
     emptyFiltered={listText.noMatch}
     filter={(preset) => !needle || preset.name.toLocaleLowerCase().includes(needle)}

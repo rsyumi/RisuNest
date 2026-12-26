@@ -136,6 +136,7 @@ export const library = {
         imported: "\"{0}\" 외형 프리셋을 불러왔습니다.",
         importError: "올바른 외형 프리셋 파일이 아닙니다.",
         exportError: "외형 프리셋을 내보내지 못했습니다.",
+        cannotDeleteLast: "최소 하나의 외형 프리셋은 남아 있어야 합니다.",
     },
     promptList: {
         count: "프롬프트 {0}개",

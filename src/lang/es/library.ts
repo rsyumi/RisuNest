@@ -136,6 +136,7 @@ export const library = {
         imported: "Se importó el preajuste de apariencia \"{0}\".",
         importError: "Archivo de preajuste de apariencia no válido.",
         exportError: "No se pudo exportar el preajuste de apariencia.",
+        cannotDeleteLast: "Debe quedar al menos un preajuste de apariencia.",
     },
     promptList: {
         count: "Prompts: {0}",

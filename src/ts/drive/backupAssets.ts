@@ -262,6 +262,11 @@ export function createPinnedBackupReferenceAccumulator(
                 addAsset(rootAssets, root.customBackground, {
                     kind: 'background',
                 }, backgroundLabels)
+                for (const preset of root.appearancePresets ?? []) {
+                    addAsset(rootAssets, preset?.customBackground, {
+                        kind: 'background', owner: preset?.name,
+                    }, backgroundLabels)
+                }
                 addInlayReferences(root, inlayKeys)
                 return
             }

@@ -1,6 +1,5 @@
 import { getStartupExclusions } from '../storage/deviceSettings'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
-import { APPEARANCE_PRESET_FIELD_SET, flushActiveAppearancePreset } from './appearancePresets'
 
 const colorFields: ReadonlySet<string> = new Set(['colorScheme', 'colorSchemeName', 'customColorScheme'])
 const sizeFields: ReadonlySet<string> = new Set(['sideBarSize', 'textAreaSize', 'textAreaTextSize'])
@@ -19,10 +18,6 @@ export async function applyReceivedDisplaySettings(fields: ReadonlySet<string>):
         await changeLanguage(getDatabase().language)
     }
     const presetChanged = fields.has('appearancePresets') || fields.has('appearancePresetId')
-    if (!presetChanged && [...fields].some((field) => APPEARANCE_PRESET_FIELD_SET.has(field))) {
-        const { getDatabase } = await import('../storage/database.svelte')
-        flushActiveAppearancePreset(getDatabase())
-    }
     const colors = presetChanged || [...fields].some((field) => colorFields.has(field))
     // The standard text colors follow the color scheme's light or dark type.
     const text = (colors || [...fields].some((field) => textFields.has(field))) && !isThemeExcluded()

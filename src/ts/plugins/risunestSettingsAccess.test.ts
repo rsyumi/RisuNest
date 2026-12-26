@@ -121,6 +121,8 @@ describe('settings by key', { timeout: 60_000 }, () => {
             key: 'risunestInlayAnimationMaxFps', type: 'number', nullable: false, writable: true,
         })
         expect(item('botPresetsId')).toEqual({ key: 'botPresetsId', type: 'number', nullable: false, writable: false })
+        expect(item('appearancePresetId')).toEqual({ key: 'appearancePresetId', type: 'number', nullable: false, writable: false })
+        expect(item('appearancePresets')).toEqual({ key: 'appearancePresets', type: 'array', nullable: false, writable: false })
 
         // Text follows the app's current language.
         await lang.changeLanguage('ko')
@@ -322,6 +324,8 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.writeSettings({ loreBookDepth: '5' })).resolves.toEqual({ status: 'rejected', reason: 'type', key: 'loreBookDepth' })
         await expect(settings.writeSettings({ loreBookDepth: 3, openAIKey: 'sk-test' })).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: 'openAIKey' })
         await expect(settings.writeSettings({ botPresetsId: 1 })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'botPresetsId' })
+        await expect(settings.writeSettings({ appearancePresetId: 1 })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'appearancePresetId' })
+        await expect(settings.writeSettings({ appearancePresets: [] })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'appearancePresets' })
         await expect(settings.writeSettings({ askRemoval: null })).resolves.toEqual({ status: 'rejected', reason: 'type', key: 'askRemoval' })
         await expect(settings.writeSettings({ loreBook: undefined })).resolves.toEqual({ status: 'rejected', reason: 'type', key: 'loreBook' })
         await expect(settings.writeSettings(JSON.parse('{"__proto__": 1}'))).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: '__proto__' })
@@ -366,5 +370,28 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.writeSettings({ selectedPersona: 0 })).resolves.toEqual({ status: 'applied' })
         expect((await stored()).selectedPersona).toBe(personas[0].id)
         expect((await settings.readSettings(['selectedPersona'])).values.selectedPersona).toBe(0)
+    })
+
+    it('keeps display writes in sync with the active appearance preset when presets are materialized', async () => {
+        const { settings, stored, live, flush } = await openSettings('settings-appearance-sync')
+        const { createAppearancePreset } = await import('../gui/appearancePresets')
+        live().appearancePresets = [
+            createAppearancePreset('Default', { sideBarSize: 0, customCSS: '.initial {}' }),
+            createAppearancePreset('Alt', { sideBarSize: 1, customCSS: '.alt {}' }),
+        ]
+        live().appearancePresetId = 0
+        await flush()
+
+        await expect(settings.writeSettings({ sideBarSize: 2, customCSS: '.from-plugin {}' })).resolves.toEqual({ status: 'applied' })
+
+        const nextStored = await stored()
+        expect(nextStored.sideBarSize).toBe(2)
+        expect(nextStored.customCSS).toBe('.from-plugin {}')
+        expect((nextStored.appearancePresets as { sideBarSize: number; customCSS: string }[])[0]).toMatchObject({
+            sideBarSize: 2,
+            customCSS: '.from-plugin {}',
+        })
+        expect(live().sideBarSize).toBe(2)
+        expect(live().customCSS).toBe('.from-plugin {}')
     })
 })

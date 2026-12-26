@@ -136,6 +136,7 @@ export const library = {
         imported: "已匯入外觀預設集「{0}」。",
         importError: "無效的外觀預設集檔案。",
         exportError: "無法匯出外觀預設集。",
+        cannotDeleteLast: "至少需要保留一個外觀預設集。",
     },
     promptList: {
         count: "{0} 個提示詞",

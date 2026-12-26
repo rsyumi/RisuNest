@@ -12,8 +12,10 @@ import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
 import { defaultColorScheme, type ColorScheme } from '../gui/colorscheme';
 import {
+    deriveEffectiveAppearanceMirrors,
     flushActiveAppearancePreset,
     normalizeAppearancePresetState,
+    prepareImportedAppearanceState,
     type AppearancePreset,
 } from '../gui/appearancePresets';
 import type { PromptItem, PromptSettings } from '../process/prompt';
@@ -2322,6 +2324,7 @@ export function getExplicitGlobalChatVariables(db: Database = getDatabase()): Re
 
 export function prepareImportedIdentityState(db: Database): void {
     identity.prepareImportedIdentityState(db)
+    prepareImportedAppearanceState(db)
 }
 
 identity.observeEffectivePresetDerive({
@@ -2348,7 +2351,7 @@ configurePersistentIdentityHooks({
         deriveEffectivePresetMirrors(db)
         deriveEffectivePersonaMirrors(db)
         deriveEffectiveToggleVariables(db, chat)
-        normalizeAppearancePresetState(db)
+        deriveEffectiveAppearanceMirrors(db)
     },
     translateRootUnitIntents(mutations, elsewhere) {
         return identity.translateRootUnitIntents(DBState.db, mutations, elsewhere)

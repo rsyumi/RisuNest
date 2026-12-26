@@ -136,6 +136,7 @@ export const library = {
         imported: "Darstellungs-Voreinstellung \"{0}\" importiert.",
         importError: "Ungültige Datei für Darstellungs-Voreinstellungen.",
         exportError: "Die Darstellungs-Voreinstellung konnte nicht exportiert werden.",
+        cannotDeleteLast: "Es muss mindestens eine Darstellungs-Voreinstellung bestehen bleiben.",
     },
     promptList: {
         count: "Prompts: {0}",

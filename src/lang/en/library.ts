@@ -136,6 +136,7 @@ export const library = {
         imported: "Imported appearance preset \"{0}\".",
         importError: "Invalid appearance preset file.",
         exportError: "Could not export the appearance preset.",
+        cannotDeleteLast: "At least one appearance preset must remain.",
     },
     promptList: {
         count: "{0} prompts",

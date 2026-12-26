@@ -4,6 +4,7 @@ import { generatingConversations } from './generatingConversationRegistry'
 import type { LwwStageReceive, LwwApplyResult } from './persistentDataStore'
 import { flushPersistentIdentityEdits, derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
+import { deriveEffectiveAppearanceMirrors } from '../gui/appearancePresets'
 import { isConversationStreaming } from './streamingConversationRegistry'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { isTauri } from '../platform'
@@ -250,6 +251,7 @@ export function createProductionStateAdapter(options: {
             if (!generating) restoreSelectedConversationPresetBinding(getDatabase())
             // The selection may have fallen back to another preset, such as after a remote deletion.
             deriveEffectivePresetMirrors(getDatabase())
+            deriveEffectiveAppearanceMirrors(getDatabase())
             // A request reads the mirrors per streamed chunk, so its binding cannot wait for the chat lifecycle.
             for (const carried of [
                 presetOverride && carryPresetOverride(presetOverride, options.presets?.()),
