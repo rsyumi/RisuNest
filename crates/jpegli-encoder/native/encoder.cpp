@@ -41,7 +41,7 @@ struct Destination : jpeg_destination_mgr {
 }  // namespace
 
 extern "C" bool risunest_encode_jpeg(const uint8_t* pixels, uint32_t width,
-    uint32_t height, uint8_t channels, uint8_t quality, bool subsample, bool optimize,
+    uint32_t height, uint8_t channels, uint8_t quality, bool subsample, uint32_t huffman_budget,
     void* context, WriteChunk write) noexcept {
     try {
         Destination dest;
@@ -68,7 +68,8 @@ extern "C" bool risunest_encode_jpeg(const uint8_t* pixels, uint32_t width,
         }
         jpegli_set_quality(info, quality, TRUE);
         jpegli_set_progressive_level(info, 0);
-        info->optimize_coding = optimize;
+        info->optimize_coding = huffman_budget != 0;
+        if (huffman_budget) info->mem->max_memory_to_use = huffman_budget;
         jpegli_start_compress(info, TRUE);
         const size_t stride = size_t(width) * channels;
         while (info->next_scanline < height) {

@@ -4,6 +4,8 @@ use std::ffi::c_void;
 
 /// Maximum side supported by the bundled jmorecfg.h.
 pub const MAX_DIMENSION: u32 = 65_500;
+const HUFFMAN_MAX_PIXELS: u64 = 4096 * 4096;
+const HUFFMAN_MEMORY_BYTES: u32 = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum PixelFormat {
@@ -46,7 +48,7 @@ unsafe extern "C" {
         channels: u8,
         quality: u8,
         subsample: bool,
-        optimize: bool,
+        huffman_budget: u32,
         context: *mut c_void,
         write: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool,
     ) -> bool;
@@ -55,7 +57,7 @@ unsafe extern "C" {
 struct Output {
     bytes: Vec<u8>,
     remaining: usize,
-    error: EncodeError,
+    error: Option<EncodeError>,
 }
 
 unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) -> bool {
@@ -63,10 +65,11 @@ unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) -
     // disjoint, initialized slice of its destination buffer for this call.
     let output = unsafe { &mut *context.cast::<Output>() };
     if len > output.remaining {
-        output.error = EncodeError::OutputTooLarge;
+        output.error = Some(EncodeError::OutputTooLarge);
         return false;
     }
     if output.bytes.try_reserve(len).is_err() {
+        output.error = Some(EncodeError::EncodingFailed);
         return false;
     }
     output
@@ -83,6 +86,17 @@ pub fn encode(
     format: PixelFormat,
     options: EncodeOptions,
 ) -> Result<Vec<u8>, EncodeError> {
+    encode_with_budget(pixels, width, height, format, options, HUFFMAN_MEMORY_BYTES)
+}
+
+fn encode_with_budget(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    options: EncodeOptions,
+    budget: u32,
+) -> Result<Vec<u8>, EncodeError> {
     let channels = match format {
         PixelFormat::Gray8 => 1,
         PixelFormat::Rgb8 => 3,
@@ -94,33 +108,45 @@ pub fn encode(
     {
         return Err(EncodeError::InvalidInput);
     }
-    let mut output = Output {
-        bytes: Vec::new(),
-        remaining: options.max_output_bytes.unwrap_or(usize::MAX),
-        error: EncodeError::EncodingFailed,
-    };
-    // Above the measured 2048 x 1536 workload, stream rows instead of
-    // retaining variable-length tokens for the entire image.
-    let optimize = options.optimize_huffman && u64::from(width) * u64::from(height) <= 2048 * 1536;
-    // SAFETY: dimensions match the borrowed slice. Neither pointer outlives
-    // this call, which only reads the pixels and reports errors by status.
-    let ok = unsafe {
-        risunest_encode_jpeg(
-            pixels.as_ptr(),
-            width,
-            height,
-            channels,
-            options.quality,
-            options.subsample_chroma,
-            optimize,
-            (&mut output as *mut Output).cast(),
-            append,
-        )
-    };
-    if ok {
-        Ok(output.bytes)
-    } else {
-        Err(output.error)
+    let mut huffman_budget =
+        if options.optimize_huffman && u64::from(width) * u64::from(height) <= HUFFMAN_MAX_PIXELS {
+            budget
+        } else {
+            0
+        };
+    loop {
+        let mut output = Output {
+            bytes: Vec::new(),
+            remaining: options.max_output_bytes.unwrap_or(usize::MAX),
+            error: None,
+        };
+        // SAFETY: dimensions match the borrowed slice. Neither pointer outlives
+        // this call, which only reads the pixels and reports errors by status.
+        let ok = unsafe {
+            risunest_encode_jpeg(
+                pixels.as_ptr(),
+                width,
+                height,
+                channels,
+                options.quality,
+                options.subsample_chroma,
+                huffman_budget,
+                (&mut output as *mut Output).cast(),
+                append,
+            )
+        };
+        if ok {
+            return Ok(output.bytes);
+        }
+        if let Some(error) = output.error {
+            return Err(error);
+        }
+        if huffman_budget == 0 {
+            return Err(EncodeError::EncodingFailed);
+        }
+        // JPEGli reports a pool budget exhaustion via its generic error handler.
+        // Discard any partial output and retry once with streaming Huffman tables.
+        huffman_budget = 0;
     }
 }
 
@@ -168,6 +194,19 @@ mod tests {
             let decoded = image::load_from_memory(&encoded).unwrap();
             assert_eq!(decoded.to_rgb8().dimensions(), (256, 256));
         }
+    }
+
+    #[test]
+    fn a_tight_huffman_budget_falls_back_to_a_complete_streaming_jpeg() {
+        let pixels = [12, 80, 47].repeat(64 * 64);
+        let options = EncodeOptions::new(85);
+        let compress = |budget| {
+            encode_with_budget(&pixels, 64, 64, PixelFormat::Rgb8, options, budget).unwrap()
+        };
+        let streaming = compress(0);
+        assert!(compress(HUFFMAN_MEMORY_BYTES).len() < streaming.len());
+        assert_eq!(compress(1), streaming);
+        assert_eq!(image::load_from_memory(&streaming).unwrap().width(), 64);
     }
 
     #[test]
