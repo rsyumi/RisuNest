@@ -143,6 +143,7 @@ export const interfaceText = {
         title: "Ảnh đính kèm trong cuộc trò chuyện",
         format: "Định dạng lưu",
         formatWebp: "WebP (khuyên dùng)",
+        formatJpeg: "JPEG (chuyển đổi nhanh)",
         formatPng: "PNG (không mất dữ liệu)",
         formatOriginal: "Giữ bản gốc",
         quality: "Chất lượng ảnh",

@@ -108,7 +108,7 @@ export const advancedSettingsItems: SettingItem[] = [
         options: {
             selectOptions: [
                 { value: 'webp', labelKey: 'risuNest.inlay.formatWebp' },
-                { value: 'jpeg', label: 'JPEG' },
+                { value: 'jpeg', labelKey: 'risuNest.inlay.formatJpeg' },
                 { value: 'png', labelKey: 'risuNest.inlay.formatPng' },
                 { value: 'original', labelKey: 'risuNest.inlay.formatOriginal' }
             ]
