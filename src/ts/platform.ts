@@ -29,6 +29,8 @@ export const isTauriDesktop = isTauri && !isMobile
 export const isTauriMacOS = isTauriDesktop && /Macintosh/.test(browserNavigator.userAgent)
 
 export const isFirefox: boolean = browserNavigator.userAgent.includes("Firefox")
+/** WebKit on macOS or Linux. Chromium names itself AppleWebKit/537.36. */
+export const isDesktopWebKit: boolean = !isMobile && /AppleWebKit\/605\./.test(browserNavigator.userAgent)
 
 function normalizeOSVersion(version?: string | null): string | null {
     if (!version) {
