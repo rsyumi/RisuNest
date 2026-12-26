@@ -11,6 +11,13 @@ import { alertNormal } from '../alert';
 import type { NAISettings } from '../process/models/nai';
 import { prebuiltNAIpresets, prebuiltPresets } from '../process/templates/templates';
 import { defaultColorScheme, type ColorScheme } from '../gui/colorscheme';
+import {
+    deriveEffectiveAppearanceMirrors,
+    flushActiveAppearancePreset,
+    normalizeAppearancePresetState,
+    prepareImportedAppearanceState,
+    type AppearancePreset,
+} from '../gui/appearancePresets';
 import type { PromptItem, PromptSettings } from '../process/prompt';
 import type { OobaChatCompletionRequestParams } from '../model/ooba';
 import type { PersistentDataRuntime } from './persistentDataRuntime';
@@ -750,6 +757,7 @@ export function normalizeDatabaseDefaults(data:Database): Database {
     data.customSidebarItems ??= []
     data.moveInsteadOfCopyOnCMPConvert ??= false
     data.skipSavingAssetsOnWebSync ??= true
+    normalizeAppearancePresetState(data)
     for(const char of data.characters){
         for(const chat of char.chats ?? []){
             chat.isStreaming = false
@@ -1040,6 +1048,8 @@ export interface Database{
     colorScheme:ColorScheme
     colorSchemeName:string
     customColorScheme:ColorScheme
+    appearancePresets: AppearancePreset[]
+    appearancePresetId: number
     promptTemplate?:PromptItem[]
     forceProxyAsOpenAI?:boolean
     hypaModel:HypaModel
@@ -2314,6 +2324,7 @@ export function getExplicitGlobalChatVariables(db: Database = getDatabase()): Re
 
 export function prepareImportedIdentityState(db: Database): void {
     identity.prepareImportedIdentityState(db)
+    prepareImportedAppearanceState(db)
 }
 
 identity.observeEffectivePresetDerive({
@@ -2329,6 +2340,7 @@ configurePersistentIdentityHooks({
         flushEffectivePresetEdits(db)
         flushEffectivePersonaEdits(db)
         flushEffectiveToggleEdits(db)
+        flushActiveAppearancePreset(db)
     },
     afterRemoteApply() {
         const db = DBState.db
@@ -2339,6 +2351,7 @@ configurePersistentIdentityHooks({
         deriveEffectivePresetMirrors(db)
         deriveEffectivePersonaMirrors(db)
         deriveEffectiveToggleVariables(db, chat)
+        deriveEffectiveAppearanceMirrors(db)
     },
     translateRootUnitIntents(mutations, elsewhere) {
         return identity.translateRootUnitIntents(DBState.db, mutations, elsewhere)

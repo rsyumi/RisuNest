@@ -129,6 +129,15 @@ export const library = {
         chatPreset: "Cuộc trò chuyện hiện tại",
         change: "Thay đổi",
     },
+    appearancePresets: {
+        title: "Preset giao diện",
+        newPresetName: "Preset mới",
+        exported: "Đã xuất preset giao diện \"{0}\".",
+        imported: "Đã nhập preset giao diện \"{0}\".",
+        importError: "Tệp preset giao diện không hợp lệ.",
+        exportError: "Không thể xuất preset giao diện.",
+        cannotDeleteLast: "Phải giữ lại ít nhất một preset giao diện.",
+    },
     promptList: {
         count: "{0} lời nhắc",
     },

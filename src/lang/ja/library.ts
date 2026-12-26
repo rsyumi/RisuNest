@@ -129,6 +129,15 @@ export const library = {
         chatPreset: "現在のチャット",
         change: "変更",
     },
+    appearancePresets: {
+        title: "外観プリセット",
+        newPresetName: "新しいプリセット",
+        exported: "外観プリセット「{0}」をエクスポートしました。",
+        imported: "外観プリセット「{0}」をインポートしました。",
+        importError: "外観プリセットファイルが正しくありません。",
+        exportError: "外観プリセットをエクスポートできませんでした。",
+        cannotDeleteLast: "外観プリセットは少なくとも1つ残す必要があります。",
+    },
     promptList: {
         count: "プロンプト{0}件",
     },

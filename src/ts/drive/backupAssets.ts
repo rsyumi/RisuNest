@@ -262,6 +262,11 @@ export function createPinnedBackupReferenceAccumulator(
                 addAsset(rootAssets, root.customBackground, {
                     kind: 'background',
                 }, backgroundLabels)
+                for (const preset of root.appearancePresets ?? []) {
+                    addAsset(rootAssets, preset?.customBackground, {
+                        kind: 'background', owner: preset?.name,
+                    }, backgroundLabels)
+                }
                 addInlayReferences(root, inlayKeys)
                 return
             }
@@ -276,6 +281,11 @@ export function createPinnedBackupReferenceAccumulator(
             addAsset(partialBackgroundAssets, root.customBackground, {
                 kind: 'background',
             }, backgroundLabels)
+            for (const preset of root.appearancePresets ?? []) {
+                addAsset(partialBackgroundAssets, preset?.customBackground, {
+                    kind: 'background', owner: preset?.name,
+                }, backgroundLabels)
+            }
             for (const item of root.characterOrder ?? []) {
                 if (typeof item === 'string') continue
                 addAsset(partialFolderAssets, item.img, { kind: 'folderImage', owner: item.name }, folderLabels)
@@ -377,7 +387,7 @@ export async function scanPinnedBackupRecords(
         accumulator.visitRoot(root.value)
         skipSavingAssetsOnWebSync = !!root.value.skipSavingAssetsOnWebSync
     } else {
-        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'characterOrder'] })
+        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'appearancePresets', 'characterOrder'] })
         accumulator.visitRoot(root.fields)
     }
 

@@ -25,6 +25,9 @@ export const RISU_APP_INTERNAL_DRAG_TYPE = 'application/x-risu-app-internal-drag
 /** TriggerV2 effect reorder */
 export const RISU_EFFECT_DRAG_TYPE = 'application/x-risu-effect-drag'
 
+/** Appearance preset reorder */
+export const RISU_APPEARANCE_PRESET_DRAG_TYPE = 'application/x-risu-appearance-preset-drag'
+
 /** Bot preset reorder */
 export const RISU_PRESET_DRAG_TYPE = 'application/x-risu-preset-drag'
 

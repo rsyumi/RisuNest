@@ -45,7 +45,7 @@ function libraryProjection(library: JsonRecord): unknown {
             ['bindedPersona', 'promptPresetId', 'characterIds', 'enabledModules', 'charOrder', 'modules', 'characters', 'folderId'].includes(key))]))
     }
     return canonical(Object.fromEntries(Object.entries(library).filter(([key]) =>
-        recordCollections.has(key) || (!localRootKeys.has(key) && !derivedRootKeys.has(key) && !['botPresetsId', 'selectedPersona', 'hypaV3PresetId', 'translatorPresetId', 'explicitGlobalChatVariables', 'protectedPresetValues'].includes(key)))
+        recordCollections.has(key) || (!localRootKeys.has(key) && !derivedRootKeys.has(key) && !['botPresetsId', 'selectedPersona', 'hypaV3PresetId', 'translatorPresetId', 'appearancePresetId', 'explicitGlobalChatVariables', 'protectedPresetValues'].includes(key)))
         .map(([key, value]) => [key, project(value, key)])))
 }
 

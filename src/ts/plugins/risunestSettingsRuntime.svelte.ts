@@ -1,5 +1,6 @@
 import { storedLanguage, UI_LANGUAGES } from 'src/lang/uiLanguages'
 import { alertError } from '../alert'
+import { APPEARANCE_PRESET_FIELD_SET } from '../gui/appearancePresets'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState } from '../stores.svelte'
 import { commitPreparedUnitIntent, flushPendingDataLocally } from '../storage/persistentDataRuntime.svelte'
@@ -103,13 +104,43 @@ export const productionRisunestSettingsDependencies: RisunestSettingsDependencie
             [key, key === 'language' && typeof value === 'string' ? storedLanguage(value) : value] as const)
         const colors = values.some(([key]) => key === 'colorSchemeName' || key === 'customColorScheme')
             ? await import('../gui/colorscheme') : null
+        const touchesAppearance = values.some(([key]) => APPEARANCE_PRESET_FIELD_SET.has(key))
         let committed: readonly (readonly [string, unknown])[] = values
         await commitPreparedUnitIntent(reason, async (reader) => {
             // Decided in the save queue, so a change called earlier is already in the stored root.
-            const stored = colors && (await readRootSelection(reader, { fields: ['colorSchemeName', 'customColorScheme'] })).fields
+            const fieldsToRead: ('colorSchemeName' | 'customColorScheme' | 'appearancePresets' | 'appearancePresetId')[] = []
+            if (colors) fieldsToRead.push('colorSchemeName', 'customColorScheme')
+            if (touchesAppearance) fieldsToRead.push('appearancePresets', 'appearancePresetId')
+            const stored = fieldsToRead.length > 0
+                ? (await readRootSelection(reader, { fields: fieldsToRead })).fields : null
             committed = colors && stored ? [...values, ...colorSchemeFollowing(values, stored, colors)] : values
+            const unitMutations: { key: string; type: 'set'; value: unknown }[] = committed.map(([key, value]) => ({
+                key: JSON.stringify(['root', key]),
+                type: 'set' as const,
+                value,
+            }))
+            if (touchesAppearance && stored && Array.isArray(stored.appearancePresets) && stored.appearancePresets.length > 0) {
+                const presets = safeStructuredClone(stored.appearancePresets) as unknown as Record<string, unknown>[]
+                const rawIndex = stored.appearancePresetId
+                const activeIndex = typeof rawIndex === 'number' && Number.isInteger(rawIndex)
+                    ? Math.min(Math.max(rawIndex, 0), presets.length - 1)
+                    : 0
+                const active = presets[activeIndex]
+                if (active && typeof active === 'object') {
+                    for (const [key, value] of committed) {
+                        if (APPEARANCE_PRESET_FIELD_SET.has(key)) {
+                            active[key] = safeStructuredClone(value)
+                        }
+                    }
+                    unitMutations.push({
+                        key: JSON.stringify(['root', 'appearancePresets']),
+                        type: 'set',
+                        value: presets,
+                    })
+                }
+            }
             return {
-                unitMutations: committed.map(([key, value]) => ({ key: JSON.stringify(['root', key]), type: 'set' as const, value })),
+                unitMutations,
                 conversations: [],
             }
         })

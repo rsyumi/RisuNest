@@ -21,6 +21,8 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "animationSpeed",
     "antiClaudeOverload",
     "antiServerOverloads",
+    "appearancePresetId",
+    "appearancePresets",
     "applyAdditionalParamsToAll",
     "askRemoval",
     "assetMaxDifference",
