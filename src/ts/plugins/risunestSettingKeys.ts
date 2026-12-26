@@ -130,6 +130,8 @@ const settingKeyTable: Record<string, SettingKeyEntry> = {
     allowAllExtentionFiles: 'boolean',
     translatorPresets: 'array',
     translatorPresetId: 'number',
+    appearancePresets: 'array',
+    appearancePresetId: 'number',
     google: 'excluded', // holds a credential
     mistralKey: 'excluded', // credential
     chainOfThought: 'boolean',

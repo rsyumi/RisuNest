@@ -129,6 +129,14 @@ export const library = {
         chatPreset: "Chat actual",
         change: "Cambiar",
     },
+    appearancePresets: {
+        title: "Preajustes de apariencia",
+        newPresetName: "Nuevo preajuste",
+        exported: "Se exportó el preajuste de apariencia \"{0}\".",
+        imported: "Se importó el preajuste de apariencia \"{0}\".",
+        importError: "Archivo de preajuste de apariencia no válido.",
+        exportError: "No se pudo exportar el preajuste de apariencia.",
+    },
     promptList: {
         count: "Prompts: {0}",
     },

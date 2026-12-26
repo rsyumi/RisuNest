@@ -1392,6 +1392,15 @@ fn project_root_resources(root: &mut Map<String, Value>, replacements: &HashMap<
     replace_mapped_string(root.get_mut("customBackground"), replacements);
     replace_mapped_string(root.get_mut("userIcon"), replacements);
 
+    if let Some(Value::Array(appearance_presets)) = root.get_mut("appearancePresets") {
+        for preset in appearance_presets {
+            let Value::Object(preset) = preset else {
+                continue;
+            };
+            replace_mapped_string(preset.get_mut("customBackground"), replacements);
+        }
+    }
+
     if let Some(Value::Array(modules)) = root.get_mut("modules") {
         for module in modules {
             let Value::Object(module) = module else {
@@ -2240,6 +2249,11 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             json!({
                 "customBackground": "old",
                 "userIcon": "erase",
+                "appearancePresets": [
+                    { "name": "Alt", "customBackground": "old", "unrelated": "old" },
+                    { "name": "Empty", "customBackground": "" },
+                    null
+                ],
                 "unrelated": "old",
                 "nested": { "icon": "old" },
                 "modules": [
@@ -2289,6 +2303,11 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             json!({
                 "customBackground": "new",
                 "userIcon": "",
+                "appearancePresets": [
+                    { "name": "Alt", "customBackground": "new", "unrelated": "old" },
+                    { "name": "Empty", "customBackground": "" },
+                    null
+                ],
                 "unrelated": "old",
                 "nested": { "icon": "old" },
                 "modules": [

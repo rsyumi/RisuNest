@@ -7,6 +7,8 @@ const META_KEY: &str = "projectedSharedFields";
 /// Fields this build shares that app-v1.0.0 did not. A library without a record was last
 /// opened by a build sharing at most the others.
 const LISTED_SINCE_FIRST_RELEASE: &[(&str, &str)] = &[
+    ("root", "appearancePresetId"),
+    ("root", "appearancePresets"),
     ("root", "authorNotePresets"),
     ("root", "blockedRealmCreators"),
     ("root", "hideRelatedLinks"),

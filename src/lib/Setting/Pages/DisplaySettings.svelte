@@ -2,6 +2,7 @@
     import { language } from "src/lang";
     import { DBState } from "src/ts/stores.svelte";
     import SettingRenderer from "../SettingRenderer.svelte";
+    import AppearancePresetHeader from "./Display/AppearancePresetHeader.svelte";
     import {
         displayOtherSettingsItems,
         displaySizeSettingsItems,
@@ -13,6 +14,8 @@
 </script>
 
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.display}</h2>
+
+<AppearancePresetHeader />
 
 {#if submenu !== -1}
     <div class="flex w-full rounded-md border border-darkborderc mb-4 risu-seg overflow-x-auto h-16 min-h-16 overflow-y-clip">

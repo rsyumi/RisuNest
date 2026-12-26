@@ -107,6 +107,11 @@ export async function checkNewFormat(
         }
         database.customBackground = cleanAssetPath(database.customBackground)
         database.userIcon = cleanAssetPath(database.userIcon)
+        for (const preset of database.appearancePresets ?? []) {
+            if (preset?.customBackground) {
+                preset.customBackground = cleanAssetPath(preset.customBackground)
+            }
+        }
         for (const character of database.characters) {
             if (character.image) character.image = cleanAssetPath(character.image)
             for (const emotionImage of character.emotionImages ?? []) {

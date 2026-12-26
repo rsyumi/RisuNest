@@ -668,7 +668,7 @@ fn missing_root_asset_references(
     carried: &HashSet<String>,
 ) -> StoreResult<u64> {
     let mut missing = 0;
-    for key in ["customBackground", "userIcon"] {
+    for key in ["customBackground", "userIcon", "appearancePresets"] {
         if let Some(value) = root.scalar(key)? {
             missing += missing_asset_references(&Value::Object(Map::from_iter([(key.to_owned(), value)])), carried);
         }

@@ -129,6 +129,14 @@ export const library = {
         chatPreset: "Aktueller Chat",
         change: "Ändern",
     },
+    appearancePresets: {
+        title: "Darstellungs-Voreinstellungen",
+        newPresetName: "Neue Voreinstellung",
+        exported: "Darstellungs-Voreinstellung \"{0}\" exportiert.",
+        imported: "Darstellungs-Voreinstellung \"{0}\" importiert.",
+        importError: "Ungültige Datei für Darstellungs-Voreinstellungen.",
+        exportError: "Die Darstellungs-Voreinstellung konnte nicht exportiert werden.",
+    },
     promptList: {
         count: "Prompts: {0}",
     },

@@ -129,6 +129,14 @@ export const library = {
         chatPreset: "Current chat",
         change: "Change",
     },
+    appearancePresets: {
+        title: "Appearance presets",
+        newPresetName: "New Preset",
+        exported: "Exported appearance preset \"{0}\".",
+        imported: "Imported appearance preset \"{0}\".",
+        importError: "Invalid appearance preset file.",
+        exportError: "Could not export the appearance preset.",
+    },
     promptList: {
         count: "{0} prompts",
     },

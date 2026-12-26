@@ -106,4 +106,26 @@ describe('received display settings', () => {
         expect(mocks.updateColorScheme).toHaveBeenCalledOnce()
         expect(mocks.updateTextThemeAndCSS).not.toHaveBeenCalled()
     })
+
+    it('reapplies display effects when an appearance preset change arrives', async () => {
+        await applyReceivedDisplaySettings(new Set(['appearancePresetId']))
+
+        expect(mocks.updateColorScheme).toHaveBeenCalledOnce()
+        expect(mocks.updateTextThemeAndCSS).toHaveBeenCalledOnce()
+        expect(document.documentElement.style.getPropertyValue('--risu-animation-speed')).toBe('0.25s')
+        expect(document.documentElement.style.getPropertyValue('--risu-radius-scale')).toBe('0.5')
+        expect(get(sideBarSize)).toBe(2)
+    })
+
+    it('flushes a direct display change from an older peer into the active appearance preset', async () => {
+        Object.assign(mocks.database, {
+            customCSS: '.from-older-peer {}',
+            appearancePresetId: 0,
+            appearancePresets: [{ name: 'Default', customCSS: '.before {}' }],
+        })
+
+        await applyReceivedDisplaySettings(new Set(['customCSS']))
+
+        expect((mocks.database as any).appearancePresets[0].customCSS).toBe('.from-older-peer {}')
+    })
 })

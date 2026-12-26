@@ -73,11 +73,14 @@ function addResource(resources: string[], value: string | undefined) {
 }
 
 export function listDatabaseRootResources(
-    root: Partial<Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder'>>,
+    root: Partial<Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder' | 'appearancePresets'>>,
 ): string[] {
     const resources: string[] = []
     addResource(resources, root.customBackground)
     addResource(resources, root.userIcon)
+    for (const preset of root.appearancePresets ?? []) {
+        addResource(resources, preset?.customBackground)
+    }
     for (const module of root.modules ?? []) {
         for (const asset of module.assets ?? []) {
             addResource(resources, asset[1])
@@ -124,6 +127,11 @@ export function replaceDatabaseRootResources<T extends Omit<Database, 'character
     const cloned = safeStructuredClone(root)
     cloned.customBackground = replaceData(cloned.customBackground, replacements)
     cloned.userIcon = replaceData(cloned.userIcon, replacements)
+    for (const preset of cloned.appearancePresets ?? []) {
+        if (preset) {
+            preset.customBackground = replaceData(preset.customBackground, replacements)
+        }
+    }
     for (const module of cloned.modules ?? []) {
         for (const asset of module.assets ?? []) {
             asset[1] = replaceData(asset[1], replacements)

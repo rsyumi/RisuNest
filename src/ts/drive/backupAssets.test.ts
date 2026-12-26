@@ -260,6 +260,7 @@ describe('pinned backup reference accumulator', () => {
         accumulator.visitRoot({
             userIcon: 'assets/user.png',
             customBackground: 'assets/background.png',
+            appearancePresets: [{ name: 'Alt', customBackground: 'assets/preset-bg.png' }],
             personas: [{ name: 'Persona', icon: 'assets/persona.png' }],
             characterOrder: [{
                 name: 'Folder', img: 'assets/folder-img.png', imgFile: 'assets/folder-file.png',
@@ -288,6 +289,7 @@ describe('pinned backup reference accumulator', () => {
             'assets/user.png',
             'assets/persona.png',
             'assets/background.png',
+            'assets/preset-bg.png',
             'assets/folder-img.png',
             'assets/folder-file.png',
             'assets/preset.png',

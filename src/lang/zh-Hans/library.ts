@@ -129,6 +129,14 @@ export const library = {
         chatPreset: "当前聊天",
         change: "更改",
     },
+    appearancePresets: {
+        title: "外观预设",
+        newPresetName: "新建预设",
+        exported: "已导出外观预设“{0}”。",
+        imported: "已导入外观预设“{0}”。",
+        importError: "无效的外观预设文件。",
+        exportError: "无法导出外观预设。",
+    },
     promptList: {
         count: "{0} 个提示词",
     },
