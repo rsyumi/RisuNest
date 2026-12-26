@@ -14,6 +14,7 @@ import {
   assertIosExtensionMetadata,
   assertMacBundleMetadata,
   assertMacAdHocSignature,
+  assertWindowsAppBinary,
   inspectMacAppRoot,
   installedNsisExecutable,
   validateIosArchiveEntries,
@@ -42,6 +43,41 @@ test("the NSIS app proof is the installed executable, not the installer's own co
   mkdirSync(join(stage, "nested"));
   writeFileSync(join(stage, "nested", "RisuNest.exe"), "second");
   assert.throws(() => installedNsisExecutable(stage), /found 2/);
+});
+
+test("Windows app packaging rejects imported VC runtimes in portable and installed binaries", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "risunest-imports-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, "RisuNest.exe");
+  for (const [machine, marker, name] of [[0x8664, "UNK", "MSVCP140.dll"], [0xaa64, "NSS", "vcruntime140_1.DLL"]]) {
+    const bytes = Buffer.alloc(1024);
+    pe(machine).copy(bytes);
+    bytes.writeUInt16LE(1, 70);
+    bytes.writeUInt16LE(240, 84);
+    const optional = 88;
+    bytes.writeUInt16LE(0x20b, optional);
+    bytes.writeUInt32LE(16, optional + 108);
+    const section = optional + 240;
+    bytes.writeUInt32LE(0x1000, section + 12);
+    bytes.writeUInt32LE(512, section + 16);
+    bytes.writeUInt32LE(512, section + 20);
+    bytes.writeUInt32LE(0x1000, optional + 120);
+    bytes.writeUInt32LE(60, optional + 124);
+    bytes.writeUInt32LE(0x1080, 512 + 12);
+    bytes.write("KERNEL32.dll", 640);
+    bytes.write(name, 672);
+    bytes.write(`__TAURI_BUNDLE_TYPE_VAR_${marker}`, 768);
+    writeFileSync(path, bytes);
+    assert.doesNotThrow(() => assertWindowsAppBinary(path, marker));
+    const delayed = marker === "NSS";
+    if (delayed) {
+      bytes.writeUInt32LE(0x1040, optional + 216);
+      bytes.writeUInt32LE(64, optional + 220);
+    }
+    bytes.writeUInt32LE(0x10a0, delayed ? 576 + 4 : 532 + 12);
+    writeFileSync(path, bytes);
+    assert.throws(() => assertWindowsAppBinary(path, marker), (err) => err.message.includes(name));
+  }
 });
 
 function elf(machine) {

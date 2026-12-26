@@ -8,4 +8,6 @@ scripts/linux-*.py text eol=lf
 # Build tools write these with LF.
 src-tauri/Cargo.toml text eol=lf
 crates/tauri-plugin-*/permissions/** text eol=lf
+crates/jpegli-encoder/vendor/** -text -whitespace
+public/licenses/jpegli.txt -text -whitespace
 *.snap text eol=lf

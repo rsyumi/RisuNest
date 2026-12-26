@@ -143,6 +143,7 @@ export const interfaceText = {
         title: "채팅 첨부 이미지",
         format: "저장 형식",
         formatWebp: "WebP (권장)",
+        formatJpeg: "JPEG (빠른 변환)",
         formatPng: "PNG (무손실)",
         formatOriginal: "원본 유지",
         quality: "이미지 품질",

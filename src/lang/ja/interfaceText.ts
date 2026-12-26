@@ -143,6 +143,7 @@ export const interfaceText = {
         title: "チャットの添付画像",
         format: "保存形式",
         formatWebp: "WebP（推奨）",
+        formatJpeg: "JPEG（高速変換）",
         formatPng: "PNG（可逆圧縮）",
         formatOriginal: "元の形式を維持",
         quality: "画質",

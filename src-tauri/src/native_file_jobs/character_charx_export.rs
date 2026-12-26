@@ -571,14 +571,15 @@ fn bounded_jpeg_portrait(
     {
         return Ok(bytes.to_vec());
     }
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
-        .encode_image(&decoded)
-        .map_err(|error| invalid_input(format!("character portrait cannot be encoded: {error}")))?;
-    if jpeg.len() as u64 > maximum_bytes {
-        return Err(NativeJobError::too_large("card", "encoded character JPEG portrait exceeds its byte limit"));
-    }
-    Ok(jpeg)
+    let mut options = jpegli_encoder::EncodeOptions::new(90);
+    options.max_output_bytes = usize::try_from(maximum_bytes).ok();
+    jpegli_encoder::encode(decoded.into_rgb8().as_raw(), width, height, jpegli_encoder::PixelFormat::Rgb8, options)
+        .map_err(|error| match error {
+            jpegli_encoder::EncodeError::OutputTooLarge => NativeJobError::too_large(
+                "card", "encoded character JPEG portrait exceeds its byte limit",
+            ),
+            _ => invalid_input(format!("character portrait cannot be encoded: {error:?}")),
+        })
 }
 
 fn portrait_decode_error(error: image::ImageError) -> NativeJobError {
@@ -1774,12 +1775,17 @@ mod tests {
             assert_eq!(fs::read(destination).unwrap(), b"previous CharX");
         }
         let mut portrait = Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(64, 64).write_to(&mut portrait, image::ImageFormat::Png).unwrap();
+        image::DynamicImage::new_rgb8(8, 8).write_to(&mut portrait, image::ImageFormat::Png).unwrap();
         let portrait = portrait.into_inner();
         let job = JobRegistry::default().create(JobKind::ExportCharacterCharx).unwrap();
-        let error = bounded_jpeg_portrait(&portrait, portrait.len() as u64 + 1, &job).unwrap_err();
+        let jpeg = bounded_jpeg_portrait(&portrait, 4096, &job).unwrap();
+        let limit = jpeg.len() as u64;
+        assert!(portrait.len() < jpeg.len());
+        assert_eq!(bounded_jpeg_portrait(&portrait, limit, &job).unwrap(), jpeg);
+        let error = bounded_jpeg_portrait(&portrait, limit - 1, &job).unwrap_err();
         assert_eq!(error.code, "payload-too-large");
         assert_eq!(error.item_kind.as_deref(), Some("card"));
+        assert!(error.message.contains("encoded character JPEG portrait"));
         assert_eq!(bounded_jpeg_portrait(b"invalid", 1024, &job).unwrap_err().code, "invalid-input");
     }
 

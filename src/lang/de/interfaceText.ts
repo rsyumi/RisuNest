@@ -143,6 +143,7 @@ export const interfaceText = {
         title: "Bildanhänge im Chat",
         format: "Speicherformat",
         formatWebp: "WebP (empfohlen)",
+        formatJpeg: "JPEG (schnelle Konvertierung)",
         formatPng: "PNG (verlustfrei)",
         formatOriginal: "Original beibehalten",
         quality: "Bildqualität",
