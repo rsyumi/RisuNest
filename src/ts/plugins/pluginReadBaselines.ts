@@ -691,6 +691,12 @@ export class PluginReadBaselines {
         return this.history.has(JSON.stringify([this.owner, kind, target]))
     }
 
+    /** The digest of a message as the newest read of its conversation returned it. */
+    readMessageDigest(characterId: string, conversationId: string, messageId: string | undefined): number | undefined {
+        const rows = messageList(this.current('conversation', conversationTarget(characterId, conversationId))?.read)?.rows
+        return messageId ? rows?.digests[rows.ids.indexOf(pluginMessageIdDigest(messageId))] : undefined
+    }
+
     track<T>(value: T, kind: PluginReadKind, target: string, _revision: number, expectedAuthority = this.authority(), proof?: PluginReadPositionProof): T {
         if (this.closed) throw new PluginReadBaselineError('closed')
         if (expectedAuthority !== this.authority()) throw new PluginReadBaselineError('stale')
