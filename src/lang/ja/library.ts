@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "外観プリセット",
+        defaultPresetName: "デフォルト",
         newPresetName: "新しいプリセット",
         exported: "外観プリセット「{0}」をエクスポートしました。",
         imported: "外観プリセット「{0}」をインポートしました。",
         importError: "外観プリセットファイルが正しくありません。",
+        importBackgroundTooLarge: "プリセットの背景画像が許可された最大サイズを超えています。",
+        importBackgroundSaveError: "プリセットの背景画像を保存できませんでした。",
         exportError: "外観プリセットをエクスポートできませんでした。",
         cannotDeleteLast: "外観プリセットは少なくとも1つ残す必要があります。",
     },

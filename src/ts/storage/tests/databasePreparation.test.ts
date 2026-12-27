@@ -173,8 +173,12 @@ describe('prepareDatabaseForPersistence', () => {
 
     it('normalizes a detached database without changing the input', async () => {
         const input = structuredClone(fixtureDatabase)
-        input.formatversion = 4
+        input.formatversion = 0
         input.loreBookToken = 400
+        input.customBackground = 'C:\\legacy\\assets\\root-bg.png'
+        input.appearancePresets = [
+            { id: 'ap-legacy', name: 'Legacy', customBackground: 'C:\\legacy\\assets\\preset-bg.png' } as Database['appearancePresets'][number],
+        ]
         delete (input as Partial<Database>).language
         const original = structuredClone(input)
 
@@ -185,6 +189,8 @@ describe('prepareDatabaseForPersistence', () => {
         expect(prepared.formatversion).toBe(5)
         expect(prepared.loreBookToken).toBe(8000)
         expect(prepared.language).toBe('en')
+        expect(prepared.customBackground).toBe('assets/root-bg.png')
+        expect(prepared.appearancePresets[0].customBackground).toBe('assets/preset-bg.png')
     })
 
     it('assigns unique character and chat IDs from one deterministic namespace', async () => {

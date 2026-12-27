@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "Appearance presets",
+        defaultPresetName: "Default",
         newPresetName: "New Preset",
         exported: "Exported appearance preset \"{0}\".",
         imported: "Imported appearance preset \"{0}\".",
         importError: "Invalid appearance preset file.",
+        importBackgroundTooLarge: "The preset background image exceeds the maximum allowed size.",
+        importBackgroundSaveError: "Could not save the preset background image.",
         exportError: "Could not export the appearance preset.",
         cannotDeleteLast: "At least one appearance preset must remain.",
     },

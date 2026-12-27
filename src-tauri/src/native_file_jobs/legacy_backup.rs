@@ -668,12 +668,12 @@ fn missing_root_asset_references(
     carried: &HashSet<String>,
 ) -> StoreResult<u64> {
     let mut missing = 0;
-    for key in ["customBackground", "userIcon", "appearancePresets"] {
+    for key in ["customBackground", "userIcon"] {
         if let Some(value) = root.scalar(key)? {
             missing += missing_asset_references(&Value::Object(Map::from_iter([(key.to_owned(), value)])), carried);
         }
     }
-    for key in ["personas", "modules", "characterOrder", "botPresets"] {
+    for key in ["personas", "modules", "characterOrder", "botPresets", "appearancePresets"] {
         root.visit(key, |_, member| {
             missing += missing_asset_references(&member, carried);
             Ok(())
@@ -1642,6 +1642,7 @@ mod tests {
             ("customBackground", json!("assets/gone-background.png")),
             ("userIcon", json!("assets/carried.png")),
             ("personas", json!([{"icon": "assets/gone-persona.png"}])),
+            ("appearancePresets", json!([{"customBackground": "assets/gone-appearance-bg.png"}])),
             ("modules", json!([{"assets": [["module", "assets/gone-module.png", "png"]]}])),
             ("characterOrder", json!(["character", {"img": "assets/gone-folder.png"}])),
             ("botPresets", json!([{"image": "assets/gone-preset.png"}])),
@@ -1649,7 +1650,7 @@ mod tests {
         ] {
             root.put(key, Some(&value)).unwrap();
         }
-        assert_eq!(missing_root_asset_references(&root, &carried).unwrap(), 5);
+        assert_eq!(missing_root_asset_references(&root, &carried).unwrap(), 6);
     }
 
     #[test]

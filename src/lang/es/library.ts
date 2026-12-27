@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "Preajustes de apariencia",
+        defaultPresetName: "Predeterminado",
         newPresetName: "Nuevo preajuste",
         exported: "Se exportó el preajuste de apariencia \"{0}\".",
         imported: "Se importó el preajuste de apariencia \"{0}\".",
         importError: "Archivo de preajuste de apariencia no válido.",
+        importBackgroundTooLarge: "La imagen de fondo del preajuste supera el tamaño máximo permitido.",
+        importBackgroundSaveError: "No se pudo guardar la imagen de fondo del preajuste.",
         exportError: "No se pudo exportar el preajuste de apariencia.",
         cannotDeleteLast: "Debe quedar al menos un preajuste de apariencia.",
     },

@@ -3,7 +3,7 @@ import { get } from 'svelte/store'
 import { describe, expect, it, vi } from 'vitest'
 import type { SettingItem } from '../setting/types'
 import type { Database } from '../storage/database.svelte'
-import type { PersistentDataStore } from '../storage/persistentDataStore'
+import type { PersistentDataStore, PersistentUnitMutation } from '../storage/persistentDataStore'
 import { IndexedDbPersistentDataStore } from '../storage/indexedDbPersistentDataStore'
 import { fixtureDatabase } from '../storage/tests/persistentDataFixtures'
 import { risunestSettingKeyClasses } from './risunestSettingKeys'
@@ -49,6 +49,7 @@ async function openSettings(name: string) {
     const databaseAccess = createPluginDatabaseAccess({
         owner: 'settings-plugin',
         store,
+        getLiveRuntime: runtime.getPersistentDataRuntime,
         getPersistentRevision: runtime.getPersistentRevision,
         commitPersistentUnitIntent: runtime.commitPersistentUnitIntent,
         flushPendingData: runtime.flushPendingDataLocally,
@@ -72,11 +73,43 @@ async function openSettings(name: string) {
         lifetimeSignal: lifetime.signal,
     })
     const stored = async () => (await store.readRoot()).value as unknown as Record<string, unknown>
+    const receiveRemoteUnits = async (
+        requestId: string,
+        unitMutations: PersistentUnitMutation[],
+    ) => {
+        const liveRuntime = runtime.getPersistentDataRuntime()
+        const lwwStore: PersistentDataStore = store
+        lwwStore.lwwStageReceive = async () => undefined
+        lwwStore.lwwApplyReceive = async () => {
+            const committed = await store.commit({ expectedRevision: liveRuntime.revision, unitMutations })
+            return {
+                ...committed,
+                affectedKeys: unitMutations.map((mutation) => mutation.key),
+                heldKeys: [],
+                deferredKeys: [],
+            }
+        }
+        lwwStore.lwwFinishReceive = async () => undefined
+        await liveRuntime.applyLwwReceive({
+            bindingAuthority: 'remote-authority',
+            requestId,
+            changes: unitMutations.map((mutation) => ({
+                key: mutation.key,
+                stamp: { physicalMs: '1', logical: '0', writerId: 'remote-peer' },
+                value: mutation.type === 'delete'
+                    ? { kind: 'deleted' as const }
+                    : { kind: 'inline' as const, bytes: btoa(JSON.stringify(mutation.value)) },
+            })),
+            progress: { kind: 'server', cursor: '1' },
+            admittedTimeUpperMs: '100',
+        })
+    }
     return {
         settings,
         databaseAccess,
         permission,
         stored,
+        receiveRemoteUnits,
         live: () => stores.DBState.db as unknown as Record<string, unknown>,
         flush: () => runtime.flushPendingDataLocally('test-app-edit'),
         lang,
@@ -372,15 +405,22 @@ describe('settings by key', { timeout: 60_000 }, () => {
         expect((await settings.readSettings(['selectedPersona'])).values.selectedPersona).toBe(0)
     })
 
-    it('keeps display writes in sync with the active appearance preset when presets are materialized', async () => {
-        const { settings, stored, live, flush } = await openSettings('settings-appearance-sync')
+    it('keeps screen edits and plugin display writes in sync with the active appearance preset across writeSettings and database APIs', async () => {
+        const { settings, databaseAccess, stored, receiveRemoteUnits, live, flush } = await openSettings('settings-appearance-sync')
         const { createAppearancePreset } = await import('../gui/appearancePresets')
-        live().appearancePresets = [
-            createAppearancePreset('Default', { sideBarSize: 0, customCSS: '.initial {}' }),
-            createAppearancePreset('Alt', { sideBarSize: 1, customCSS: '.alt {}' }),
-        ]
+        const first = createAppearancePreset('Default', { theme: 'waifu', sideBarSize: 0, customCSS: '.initial {}' })
+        const second = createAppearancePreset('Alt', { theme: 'aurora', sideBarSize: 1, customCSS: '.alt {}' })
+        live().appearancePresets = [first, second]
         live().appearancePresetId = 0
         await flush()
+
+        expect((await stored()).appearancePresetId).toBe(first.id)
+
+        // Direct screen edit flushes into the active preset through database.svelte.ts's real beforeCapture hook.
+        live().customCSS = '.from-screen {}'
+        await flush()
+        expect((live().appearancePresets as { customCSS: string }[])[0].customCSS).toBe('.from-screen {}')
+        expect(((await stored()).appearancePresets as { customCSS: string }[])[0].customCSS).toBe('.from-screen {}')
 
         await expect(settings.writeSettings({ sideBarSize: 2, customCSS: '.from-plugin {}' })).resolves.toEqual({ status: 'applied' })
 
@@ -393,5 +433,87 @@ describe('settings by key', { timeout: 60_000 }, () => {
         })
         expect(live().sideBarSize).toBe(2)
         expect(live().customCSS).toBe('.from-plugin {}')
+
+        // Legacy setDatabaseLite, setDatabase, and patchDatabase display writes all go through the shared path.
+        const displayKeys = [...genericKeys, 'customCSS']
+        await databaseAccess.setDatabaseLite({ theme: 'mobilechat', customCSS: '.from-lite {}' }, displayKeys)
+        expect(live()).toMatchObject({ theme: 'mobilechat', customCSS: '.from-lite {}' })
+        expect((live().appearancePresets as { theme: string; customCSS: string }[])[0]).toMatchObject({
+            theme: 'mobilechat',
+            customCSS: '.from-lite {}',
+        })
+        const afterLite = await stored()
+        expect(afterLite).toMatchObject({ theme: 'mobilechat', customCSS: '.from-lite {}' })
+        expect((afterLite.appearancePresets as { theme: string; customCSS: string }[])[0]).toMatchObject({
+            theme: 'mobilechat',
+            customCSS: '.from-lite {}',
+        })
+
+        const fullSnapshot = await databaseAccess.getDatabaseSnapshot(displayKeys, displayKeys)
+        await databaseAccess.setDatabase({ ...fullSnapshot, theme: 'cardboard', customCSS: '.from-set {}' }, displayKeys)
+        expect(live()).toMatchObject({ theme: 'cardboard', customCSS: '.from-set {}' })
+        const afterSet = await stored()
+        expect(afterSet).toMatchObject({ theme: 'cardboard', customCSS: '.from-set {}' })
+        expect((afterSet.appearancePresets as { theme: string; customCSS: string }[])[0]).toMatchObject({
+            theme: 'cardboard',
+            customCSS: '.from-set {}',
+        })
+
+        const patchResult = await databaseAccess.patchDatabase(
+            [
+                { op: 'replace', path: ['theme'], value: 'aurora' },
+                { op: 'replace', path: ['customCSS'], value: '.from-patch {}' },
+            ],
+            { allowedKeys: displayKeys, readOnlyPaths: [] },
+            { pluginName: 'settings-plugin', signal: new AbortController().signal },
+        )
+        expect(patchResult).toBeUndefined()
+        expect(live()).toMatchObject({ theme: 'aurora', customCSS: '.from-patch {}' })
+        const afterPatch = await stored()
+        expect(afterPatch).toMatchObject({ theme: 'aurora', customCSS: '.from-patch {}' })
+        expect((afterPatch.appearancePresets as { theme: string; customCSS: string }[])[0]).toMatchObject({
+            theme: 'aurora',
+            customCSS: '.from-patch {}',
+        })
+
+        // After remote deletion of the selected preset (leaving stored root.appearancePresetId pointing
+        // to the deleted ID), writeSettings and patchDatabase must route to the surviving preset.
+        await receiveRemoteUnits('delete-selected-appearance-preset', [
+            { key: JSON.stringify(['exists', 'appearance-preset', first.id]), type: 'delete' },
+            { key: JSON.stringify(['order', 'appearancePresets']), type: 'set', value: [second.id] },
+        ])
+        expect((await stored()).appearancePresetId).toBe(first.id)
+        await expect(settings.writeSettings({ customCSS: '.after-remote-delete {}' })).resolves.toEqual({ status: 'applied' })
+        expect(live().customCSS).toBe('.after-remote-delete {}')
+        expect(((await stored()).appearancePresets as { id: string; customCSS: string }[])[0]).toMatchObject({
+            id: second.id,
+            customCSS: '.after-remote-delete {}',
+        })
+        await expect(
+            databaseAccess.patchDatabase(
+                [
+                    { op: 'test', path: ['customCSS'], value: '.after-remote-delete {}' },
+                    { op: 'replace', path: ['customCSS'], value: '.patched-after-delete {}' },
+                ],
+                { allowedKeys: displayKeys, readOnlyPaths: [] },
+                { pluginName: 'settings-plugin', signal: new AbortController().signal },
+            ),
+        ).resolves.toBeUndefined()
+        expect(((await stored()).appearancePresets as { id: string; customCSS: string }[])[0]).toMatchObject({
+            id: second.id,
+            customCSS: '.patched-after-delete {}',
+        })
+
+        // After remote deletion of the last preset, writeSettings writes only to the root without failing on the deleted ID.
+        await receiveRemoteUnits('delete-last-appearance-preset', [
+            { key: JSON.stringify(['exists', 'appearance-preset', second.id]), type: 'delete' },
+            { key: JSON.stringify(['order', 'appearancePresets']), type: 'set', value: [] },
+        ])
+        expect((await stored()).appearancePresetId).toBe(first.id)
+        await expect(settings.writeSettings({ customCSS: '.after-empty-list {}' })).resolves.toEqual({ status: 'applied' })
+        expect(live().customCSS).toBe('.after-empty-list {}')
+        const afterEmpty = await stored()
+        expect(afterEmpty.customCSS).toBe('.after-empty-list {}')
+        expect(afterEmpty.appearancePresets).toEqual([])
     })
 })

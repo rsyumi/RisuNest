@@ -542,7 +542,7 @@ impl RootSpool {
     }
 
     fn normalize(&self) -> StoreResult<()> {
-        for field in ["modules","loadouts","customModels","personas","botPresets"] {
+        for field in ["modules","loadouts","customModels","personas","appearancePresets","botPresets"] {
             if self.kind(field)? != Some(FieldKind::Array) { continue; }
             self.visit_texts(field,|key,text| {
                 let text = self.assigned_record(field,text)?;
@@ -563,6 +563,15 @@ impl RootSpool {
                 let mut out = Vec::new();
                 write_updated(&persona, &updates, &mut out)?;
                 self.put_member_json("personas",&key,Some(stored_json::text(out)?.as_str()))?;
+            }
+        }
+        if self.kind("appearancePresets")? == Some(FieldKind::Array) {
+            if let Some(key) = self.selected("appearancePresets", "appearancePresetId")? {
+                let text = self.member_text("appearancePresets", &key)?.ok_or_else(|| invalid("selected appearance preset is missing"))?;
+                let document = Document::parse(&text, Depth::Unlimited)?;
+                let preset = document.value().object()?.ok_or_else(|| invalid("Imported record must be an object"))?;
+                let id = preset.get("id").map(|id| id.parse_value()).transpose()?.unwrap_or(Value::Null);
+                self.put("appearancePresetId", Some(&id))?;
             }
         }
         // Upstream RisuAI edits only `globalChatVariables`, so a copy an earlier export left
@@ -617,7 +626,7 @@ impl RootSpool {
     /// `normalize` as it was made on parsed values. Tests compare both.
     #[cfg(test)]
     fn normalize_values(&self) -> StoreResult<()> {
-        for field in ["modules","loadouts","customModels","personas","botPresets"] {
+        for field in ["modules","loadouts","customModels","personas","appearancePresets","botPresets"] {
             if self.kind(field)? != Some(FieldKind::Array) { continue; }
             self.visit(field,|key,mut record| {
                 self.assign_record_id(field,&mut record)?;
@@ -644,6 +653,12 @@ impl RootSpool {
                 }
                 self.put("selectedPersona",Some(&persona["id"]))?;
                 self.put_member("personas",&key,Some(&persona))?;
+            }
+        }
+        if self.kind("appearancePresets")? == Some(FieldKind::Array) {
+            if let Some(key) = self.selected("appearancePresets", "appearancePresetId")? {
+                let preset = self.member("appearancePresets", &key)?.ok_or_else(|| invalid("selected appearance preset is missing"))?;
+                self.put("appearancePresetId", Some(&preset["id"]))?;
             }
         }
         self.copy_field("globalChatVariables","explicitGlobalChatVariables")?;
@@ -881,10 +896,11 @@ mod tests {
         // A converted binary is an object with one member per byte.
         let binary=Value::Object((0..300).map(|index| (index.to_string(),json!(index%256))).collect());
         let fixture=json!({
-            "botPresetsId":1,"selectedPersona":1,"temperature":0.8,"NAIsettings":{"synthetic":true},
+            "botPresetsId":1,"selectedPersona":1,"appearancePresetId":1,"customCSS":".loose-root {}","temperature":0.8,"NAIsettings":{"synthetic":true},
             "username":"edited","doNotChangeFallbackModels":true,"fallbackModels":["protected"],
             "personas":[{"id":"persona-one","name":"one"},{"id":"persona-two","name":"stale",
                 "embeddedModule":{"id":"embedded","assets":[["short","assets/e.png"],["null","assets/f.png",null]]}}],
+            "appearancePresets":[{"id":"ap-one","name":"Alpha","customCSS":".alpha {}"},{"id":"ap-two","name":"Beta","customCSS":".beta {}"}],
             "modules":[{"id":"module","assets":[["short","assets/m.png"],["tail","assets/n.png",null,"extra"],["kept","assets/o.png","png"],["odd",5]]}],
             "loadouts":[{"id":"loadout"}],"customModels":[{"id":"model"}],
             "plugins":[],"globalChatVariables":{"toggle_synthetic":"1","ordinary":"2"},"explicitGlobalChatVariables":{"stale":"0"},
@@ -933,6 +949,8 @@ mod tests {
         assert_eq!(streamed.revision().unwrap(),0);
         let replay=RootSpool::from_stored(&streamed.connection,second.path(),&b).unwrap();
         assert_eq!(replay.read_record("personas","persona-two",decode).unwrap().unwrap()["name"],"edited");
+        assert_eq!(replay.read_record("appearancePresets","ap-two",decode).unwrap().unwrap()["customCSS"],".beta {}");
+        assert_eq!(streamed.materialize_staging(&b).unwrap()["appearancePresetId"],"ap-two");
         let scratch=replay._file.as_ref().unwrap().path().to_path_buf();
         assert!(scratch.starts_with(second.path().join("external-storage").join("scratch")),"{scratch:?}");
         drop(replay);

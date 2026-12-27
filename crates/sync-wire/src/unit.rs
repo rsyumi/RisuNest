@@ -31,18 +31,18 @@ impl TryFrom<String> for UnitKey {
         let kind = components[0].as_str();
         let valid = match kind {
             "root" | "toggle" | "variable" | "preset-protected" | "archive" | "asset" | "inlay" | "hypa" => n == 2,
-            "character" | "preset" | "persona" | "messages" | "record" | "plugin" => n == 3,
+            "character" | "preset" | "persona" | "appearance-preset" | "messages" | "record" | "plugin" => n == 3,
             "conversation" | "plugin-local" => n == 4,
             // Record kinds and order scopes this build does not know stay opaque.
             "exists" => match components.get(1).map(String::as_str) {
                 Some("conversation") => n == 4,
-                Some("character" | "preset" | "persona" | "modules" | "loadouts" | "customModels") => n == 3,
+                Some("character" | "preset" | "persona" | "appearance-preset" | "modules" | "loadouts" | "customModels") => n == 3,
                 Some("plugins" | "") | None => false,
                 Some(_) => n >= 3,
             },
             "order" => match components.get(1).map(String::as_str) {
                 Some("conversations" | "plugin-storage") => n == 3,
-                Some("characters" | "presets" | "personas" | "modules" | "plugins" | "loadouts" | "customModels") => n == 2,
+                Some("characters" | "presets" | "personas" | "appearancePresets" | "modules" | "plugins" | "loadouts" | "customModels") => n == 2,
                 Some("") | None => false,
                 Some(_) => true,
             },
@@ -56,7 +56,7 @@ impl TryFrom<String> for UnitKey {
             return Err(WireError("invalid-unit-key-shape"));
         }
         let structural_ids = match kind {
-            "character" | "preset" | "persona" | "archive" => &components[1..2],
+            "character" | "preset" | "persona" | "appearance-preset" | "archive" => &components[1..2],
             "conversation" | "messages" => &components[1..3],
             "exists" => &components[2..],
             "record" if components[1] != "plugins" => &components[2..3],

@@ -104,6 +104,25 @@ export const MAX_APPEARANCE_BACKGROUND_BYTES = 25 * 1024 * 1024
 const RADIUS_MIN = 0
 const RADIUS_MAX = 1.5
 
+export type AppearancePresetImportErrorCode =
+    | 'invalid-file'
+    | 'background-too-large'
+    | 'background-save-failed'
+
+export class AppearancePresetImportError extends Error {
+    readonly code: AppearancePresetImportErrorCode
+
+    constructor(code: AppearancePresetImportErrorCode, message: string, options?: { cause?: unknown }) {
+        super(message, options)
+        this.name = 'AppearancePresetImportError'
+        this.code = code
+    }
+}
+
+export interface AppearanceBackgroundSizeOptions {
+    maxBackgroundBytes?: number
+}
+
 export interface ExportedAppearanceBackground {
     mime: string
     dataBase64: string
@@ -391,11 +410,15 @@ export function normalizeAppearancePresetState<T extends AppearancePresetStateLi
         }
     }
 
-    const requested =
-        typeof state.appearancePresetId === 'number' && Number.isInteger(state.appearancePresetId)
-            ? state.appearancePresetId
-            : 0
-    const clamped = Math.min(Math.max(requested, 0), state.appearancePresets.length - 1)
+    const presets = state.appearancePresets as AppearancePreset[]
+    const rawSelection: unknown = state.appearancePresetId
+    let requested = 0
+    if (typeof rawSelection === 'string') {
+        requested = Math.max(0, presets.findIndex((preset) => preset.id === rawSelection))
+    } else if (typeof rawSelection === 'number' && Number.isInteger(rawSelection)) {
+        requested = rawSelection
+    }
+    const clamped = Math.min(Math.max(requested, 0), presets.length - 1)
     if (state.appearancePresetId !== clamped) {
         state.appearancePresetId = clamped
     }
@@ -526,26 +549,37 @@ export function deriveEffectiveAppearanceMirrors(db: AppearancePresetStateLike):
 }
 
 /**
+ * Returns the stable ID of the currently tracked or selected appearance preset when presets are
+ * materialized, or `undefined` when no presets exist yet.
+ */
+export function getTrackedAppearancePresetId(db: AppearancePresetStateLike): string | undefined {
+    if (!Array.isArray(db.appearancePresets) || db.appearancePresets.length === 0) {
+        return undefined
+    }
+    const presets = db.appearancePresets as AppearancePreset[]
+    const trackedId = appearanceIdentityStates.get(db)?.presetId
+    if (trackedId && presets.some((preset) => preset?.id === trackedId)) {
+        return trackedId
+    }
+    const rawSelection: unknown = db.appearancePresetId
+    if (typeof rawSelection === 'string') {
+        return presets.find((preset) => preset?.id === rawSelection)?.id ?? presets[0]?.id
+    }
+    const index =
+        typeof rawSelection === 'number' && Number.isInteger(rawSelection)
+            ? Math.min(Math.max(rawSelection, 0), presets.length - 1)
+            : 0
+    return presets[index]?.id
+}
+
+/**
  * Prepares imported appearance preset state before installing a database snapshot: ensures unique
- * IDs, folds imported live display fields into the active preset when presets exist, and resets
- * the mirror tracking state.
+ * IDs, resolves selection, and resets the mirror tracking state while keeping materialized presets
+ * authoritative over loose root display fields.
  */
 export function prepareImportedAppearanceState(db: AppearancePresetStateLike): void {
     appearanceIdentityStates.delete(db)
     normalizeAppearancePresetState(db)
-    if (!Array.isArray(db.appearancePresets) || db.appearancePresets.length === 0) {
-        return
-    }
-    const active = (db.appearancePresets as AppearancePreset[])[db.appearancePresetId ?? 0]
-    if (!active) return
-    const live = asRecord(db)
-    const normalizedLive = createAppearancePreset(active.name, db) as unknown as Snapshot
-    const activeRecord = active as unknown as Snapshot
-    for (const field of APPEARANCE_PRESET_FIELDS) {
-        if (Object.hasOwn(live, field) && live[field] !== undefined) {
-            activeRecord[field] = clone(normalizedLive[field])
-        }
-    }
 }
 
 /**
@@ -719,6 +753,72 @@ export async function removeAppearancePreset(
     return true
 }
 
+async function defaultPersistAppearancePreset(reason: string): Promise<void> {
+    const { flushPendingDataLocally } = await import('../storage/persistentDataRuntime.svelte')
+    await flushPendingDataLocally(reason)
+}
+
+/**
+ * Runs an appearance preset mutation and waits for local persistence to commit before resolving.
+ * If persistence fails, restores the in-memory preset list, active selection, mirror fields,
+ * and runtime display effects so the UI never diverges from stored state or claims a false save.
+ */
+export async function commitAppearancePresetMutation<T>(
+    db: Database,
+    reason: string,
+    mutate: () => T | Promise<T>,
+    persist: (reason: string) => Promise<void> = defaultPersistAppearancePreset,
+): Promise<T> {
+    const hadPresets = Array.isArray(db.appearancePresets)
+    const prevPresets = hadPresets ? safeStructuredClone(db.appearancePresets) : undefined
+    const prevIndex = db.appearancePresetId
+    const prevLive = asRecord(db)
+    const prevMirrors: Snapshot = {}
+    for (const field of APPEARANCE_PRESET_FIELDS) {
+        if (Object.hasOwn(prevLive, field)) {
+            prevMirrors[field] = clone(prevLive[field])
+        }
+    }
+    const prevIdentity = appearanceIdentityStates.get(db)
+    const prevIdentityClone = prevIdentity ? canonicalClone(prevIdentity) : undefined
+
+    const result = await mutate()
+    if (result === false || result === -1 || result === null) {
+        return result
+    }
+
+    try {
+        await persist(reason)
+        return result
+    } catch (error) {
+        db.appearancePresets = prevPresets ?? []
+        db.appearancePresetId = prevIndex
+        const live = asRecord(db)
+        let mirrorsChanged = false
+        for (const field of APPEARANCE_PRESET_FIELDS) {
+            const hadBefore = Object.hasOwn(prevMirrors, field)
+            if (hadBefore) {
+                if (!equal(live[field], prevMirrors[field])) {
+                    live[field] = clone(prevMirrors[field])
+                    mirrorsChanged = true
+                }
+            } else if (Object.hasOwn(live, field)) {
+                delete live[field]
+                mirrorsChanged = true
+            }
+        }
+        if (prevIdentityClone) {
+            appearanceIdentityStates.set(db, prevIdentityClone)
+        } else {
+            appearanceIdentityStates.delete(db)
+        }
+        if (mirrorsChanged) {
+            await applyAppearanceRuntimeEffects().catch(() => undefined)
+        }
+        throw error
+    }
+}
+
 function bytesToBase64(bytes: Uint8Array): string {
     const chunkSize = 0x8000
     const parts: string[] = []
@@ -729,18 +829,18 @@ function bytesToBase64(bytes: Uint8Array): string {
     return btoa(parts.join(''))
 }
 
-function base64ToBytes(encoded: string): Uint8Array {
+function base64ToBytes(encoded: string, maxBackgroundBytes = MAX_APPEARANCE_BACKGROUND_BYTES): Uint8Array {
     const normalized = encoded.replace(/\s+/g, '')
     if (!normalized || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized) || normalized.length % 4 !== 0) {
-        throw new Error('Invalid base64 background image data.')
+        throw new AppearancePresetImportError('invalid-file', 'Invalid base64 background image data.')
     }
     const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0
     const decodedBytes = (normalized.length / 4) * 3 - padding
     if (decodedBytes <= 0) {
-        throw new Error('Invalid base64 background image data.')
+        throw new AppearancePresetImportError('invalid-file', 'Invalid base64 background image data.')
     }
-    if (decodedBytes > MAX_APPEARANCE_BACKGROUND_BYTES) {
-        throw new Error('Background image exceeds maximum allowed size.')
+    if (decodedBytes > maxBackgroundBytes) {
+        throw new AppearancePresetImportError('background-too-large', 'Background image exceeds maximum allowed size.')
     }
     const binary = atob(normalized)
     const bytes = new Uint8Array(binary.length)
@@ -781,7 +881,9 @@ export function getAppearancePresetDownloadName(name: string): string {
 export async function serializeAppearancePresetForExport(
     preset: AppearancePreset,
     readBackgroundBytes?: (assetPath: string) => Promise<Uint8Array | null | undefined>,
+    options: AppearanceBackgroundSizeOptions = {},
 ): Promise<string> {
+    const maxBackgroundBytes = options.maxBackgroundBytes ?? MAX_APPEARANCE_BACKGROUND_BYTES
     const { id: _id, ...normalized } = createAppearancePreset(preset.name, preset)
     const backgroundPath = normalized.customBackground
     normalized.customBackground = ''
@@ -800,7 +902,7 @@ export async function serializeAppearancePresetForExport(
         if (!bytes || bytes.byteLength === 0) {
             throw new Error('Background image asset could not be read.')
         }
-        if (bytes.byteLength > MAX_APPEARANCE_BACKGROUND_BYTES) {
+        if (bytes.byteLength > maxBackgroundBytes) {
             throw new Error('Background image exceeds maximum allowed size.')
         }
         payload.backgroundImage = {
@@ -815,12 +917,14 @@ export async function serializeAppearancePresetForExport(
 export async function parseAppearancePresetImport(
     rawText: string,
     saveBackgroundBytes?: (bytes: Uint8Array) => Promise<string>,
+    options: AppearanceBackgroundSizeOptions = {},
 ): Promise<AppearancePreset> {
+    const maxBackgroundBytes = options.maxBackgroundBytes ?? MAX_APPEARANCE_BACKGROUND_BYTES
     let parsed: unknown
     try {
         parsed = JSON.parse(rawText)
-    } catch {
-        throw new Error('Invalid appearance preset file.')
+    } catch (error) {
+        throw new AppearancePresetImportError('invalid-file', 'Invalid appearance preset file.', { cause: error })
     }
 
     if (
@@ -829,7 +933,7 @@ export async function parseAppearancePresetImport(
         parsed.version !== APPEARANCE_PRESET_FILE_VERSION ||
         !isRecord(parsed.preset)
     ) {
-        throw new Error('Invalid appearance preset file.')
+        throw new AppearancePresetImportError('invalid-file', 'Invalid appearance preset file.')
     }
 
     const rawPreset = parsed.preset as Partial<AppearancePresetStateLike> & { name?: unknown }
@@ -842,15 +946,25 @@ export async function parseAppearancePresetImport(
 
     if (parsed.backgroundImage !== undefined) {
         if (!isRecord(parsed.backgroundImage) || typeof parsed.backgroundImage.dataBase64 !== 'string') {
-            throw new Error('Invalid background image in appearance preset file.')
+            throw new AppearancePresetImportError('invalid-file', 'Invalid background image in appearance preset file.')
         }
-        const bytes = base64ToBytes(parsed.backgroundImage.dataBase64)
+        const bytes = base64ToBytes(parsed.backgroundImage.dataBase64, maxBackgroundBytes)
         if (!saveBackgroundBytes) {
-            throw new Error('Background image writer is required to import a preset with a background image.')
+            throw new AppearancePresetImportError(
+                'background-save-failed',
+                'Background image writer is required to import a preset with a background image.',
+            )
         }
-        const savedPath = await saveBackgroundBytes(bytes)
+        let savedPath: string
+        try {
+            savedPath = await saveBackgroundBytes(bytes)
+        } catch (error) {
+            throw new AppearancePresetImportError('background-save-failed', 'Failed to save background image.', {
+                cause: error,
+            })
+        }
         if (typeof savedPath !== 'string' || savedPath.trim().length === 0) {
-            throw new Error('Failed to save background image.')
+            throw new AppearancePresetImportError('background-save-failed', 'Failed to save background image.')
         }
         imported.customBackground = savedPath
     }
@@ -878,7 +992,10 @@ export async function downloadAppearancePreset(
     return saved ? preset.name : null
 }
 
-export async function importAppearancePresetFile(db: Database): Promise<AppearancePreset | null> {
+export async function importAppearancePresetFile(
+    dbOrGetter: Database | (() => Database),
+    persist?: (reason: string) => Promise<void>,
+): Promise<AppearancePreset | null> {
     const [{ BufferToText, selectSingleFile }, { saveImage }] = await Promise.all([
         import('../util'),
         import('../storage/database.svelte'),
@@ -886,8 +1003,18 @@ export async function importAppearancePresetFile(db: Database): Promise<Appearan
     const selected = await selectSingleFile(['json'])
     if (!selected) return null
     const imported = await parseAppearancePresetImport(BufferToText(selected.data), (bytes) => saveImage(bytes))
-    flushActiveAppearancePreset(db)
-    const presets = getPresets(db)
-    presets.push(imported)
-    return imported
+    // Re-read the live database after awaiting file selection and image persistence so a
+    // concurrent replaceDatabase() cannot leave the import mutating a stale reference.
+    const db = typeof dbOrGetter === 'function' ? dbOrGetter() : dbOrGetter
+    return commitAppearancePresetMutation(
+        db,
+        'appearance-preset-import',
+        () => {
+            flushActiveAppearancePreset(db)
+            const presets = getPresets(db)
+            presets.push(imported)
+            return imported
+        },
+        persist,
+    )
 }

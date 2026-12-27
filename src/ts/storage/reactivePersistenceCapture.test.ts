@@ -453,6 +453,8 @@ function differentialDatabase(): Database {
         plugins: [{ name: 'p1', script: 'first', enabled: true }, { name: 'p2', script: 'second', enabled: false }],
         loadouts: [{ id: 'l1', name: 'Loadout', modules: ['m1'] }], customModels: [{ id: 'c1', name: 'Model' }],
         personas: [{ id: 'u1', name: 'First', icon: '', note: '' }, { id: 'u2', name: 'Second', icon: '', note: 'n' }],
+        appearancePresets: [{ id: 'a1', name: 'Alpha', customCSS: '.a {}' }, { id: 'a2', name: 'Beta', customCSS: '.b {}' }],
+        appearancePresetId: 0,
         explicitGlobalChatVariables: { hp: '1', toggle_dark: '1' }, protectedPresetValues: { temperature: 1 },
         characters: [], pluginCustomStorage: {},
     } as unknown as Database
@@ -464,6 +466,7 @@ function differentialRoot(database: Database): Record<string, unknown> {
     const value = root as Record<string, unknown>
     if (Object.hasOwn(value, 'botPresetsId')) value.botPresetsId = database.botPresets?.[database.botPresetsId]?.['id'] ?? database.botPresetsId
     if (Object.hasOwn(value, 'selectedPersona')) value.selectedPersona = database.personas?.[database.selectedPersona]?.id ?? database.selectedPersona
+    if (Object.hasOwn(value, 'appearancePresetId')) value.appearancePresetId = database.appearancePresets?.[database.appearancePresetId]?.id ?? database.appearancePresetId
     return value
 }
 
@@ -499,6 +502,7 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         const database = state.database
         if (key === 'botPresetsId') return database.botPresets?.[database.botPresetsId]?.['id'] ?? value
         if (key === 'selectedPersona') return database.personas?.[database.selectedPersona]?.id ?? value
+        if (key === 'appearancePresetId') return database.appearancePresets?.[database.appearancePresetId]?.id ?? value
         return value
     }
     const canonicalCapture = mode === 'fallback' ? undefined : createPersistenceCanonicalCapture({
@@ -595,6 +599,11 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         personaDelete: () => remove('personas'),
         personaReorder: () => reorder('personas'),
         personaSelect: () => { db().selectedPersona = Math.floor(random() * 3) },
+        appearancePresetEdit: () => { const preset = pick(list('appearancePresets')); if (preset) preset[pick(['name', 'customCSS'])] = word() },
+        appearancePresetAdd: () => { list('appearancePresets').push({ id: fresh(), name: word(), customCSS: '' }) },
+        appearancePresetDelete: () => remove('appearancePresets'),
+        appearancePresetReorder: () => reorder('appearancePresets'),
+        appearancePresetSelect: () => { db().appearancePresetId = Math.floor(random() * 3) },
         variableSet: () => { (db().explicitGlobalChatVariables ??= {})[pick(['hp', 'mp', 'toggle_dark', 'toggle_new'])] = word() },
         variableDelete: () => { const values = db().explicitGlobalChatVariables; if (values) delete values[pick(Object.keys(values).concat('hp'))] },
         protectedSet: () => { (db().protectedPresetValues ??= {})[pick(['temperature', 'topP'])] = pick([0.5, 1, 'x', { nested: true }]) },

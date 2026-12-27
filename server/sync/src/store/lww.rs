@@ -30,7 +30,9 @@ pub(super) fn parents(key: &UnitKey) -> Result<Vec<UnitKey>> {
     let mut result = Vec::new();
     match c[0].as_str() {
         "character" | "archive" => result.push(UnitKey::new(&["exists", "character", &c[1]])?),
-        "preset" | "persona" => result.push(UnitKey::new(&["exists", &c[0], &c[1]])?),
+        "preset" | "persona" | "appearance-preset" => {
+            result.push(UnitKey::new(&["exists", &c[0], &c[1]])?)
+        }
         "conversation" | "messages" => {
             result.push(UnitKey::new(&["exists", "character", &c[1]])?);
             result.push(UnitKey::new(&["exists", "conversation", &c[1], &c[2]])?);

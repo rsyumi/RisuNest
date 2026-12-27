@@ -116,17 +116,4 @@ describe('received display settings', () => {
         expect(document.documentElement.style.getPropertyValue('--risu-radius-scale')).toBe('0.5')
         expect(get(sideBarSize)).toBe(2)
     })
-
-    it('applies display effects for received display fields without mutating appearancePresets', async () => {
-        Object.assign(mocks.database, {
-            customCSS: '.from-remote {}',
-            appearancePresetId: 0,
-            appearancePresets: [{ id: 'preset-1', name: 'Default', customCSS: '.before {}' }],
-        })
-
-        await applyReceivedDisplaySettings(new Set(['customCSS']))
-
-        expect(mocks.updateTextThemeAndCSS).toHaveBeenCalledOnce()
-        expect((mocks.database as any).appearancePresets[0].customCSS).toBe('.before {}')
-    })
 })

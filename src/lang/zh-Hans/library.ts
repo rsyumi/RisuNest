@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "外观预设",
+        defaultPresetName: "默认",
         newPresetName: "新建预设",
         exported: "已导出外观预设“{0}”。",
         imported: "已导入外观预设“{0}”。",
         importError: "无效的外观预设文件。",
+        importBackgroundTooLarge: "预设背景图片超出了允许的最大大小。",
+        importBackgroundSaveError: "无法保存预设背景图片。",
         exportError: "无法导出外观预设。",
         cannotDeleteLast: "至少需要保留一个外观预设。",
     },

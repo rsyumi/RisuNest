@@ -1,4 +1,5 @@
 import { presetMirrorMap, protectedPresetGroups } from './effectiveIdentityState'
+import { APPEARANCE_PRESET_FIELDS } from '../gui/appearancePresets'
 import type { ExportExclusions } from './exportExcludedReport'
 import type { Database } from './database.svelte'
 import {
@@ -244,6 +245,7 @@ function adaptStableSelectionsForExport(database: Database, root: import('./pers
     // stored root values instead of another preset's.
     if (typeof root.botPresetsId === 'string') database.botPresetsId = presets.findIndex((preset) => preset['id'] === root.botPresetsId)
     if (typeof root.selectedPersona === 'string') database.selectedPersona = Math.max(0, database.personas?.findIndex((persona) => persona.id === root.selectedPersona) ?? 0)
+    if (typeof root.appearancePresetId === 'string') database.appearancePresetId = Math.max(0, database.appearancePresets?.findIndex((preset) => preset.id === root.appearancePresetId) ?? 0)
     const target = database as unknown as Record<string, unknown>
     const preset = presets[database.botPresetsId] as unknown as Record<string, unknown> | undefined
     if (preset) for (const [key, field] of Object.entries(presetMirrorMap)) {
@@ -257,6 +259,10 @@ function adaptStableSelectionsForExport(database: Database, root: import('./pers
     if (persona) for (const [key, field] of Object.entries({username:'name',userIcon:'icon',personaPrompt:'personaPrompt',userNote:'note'})) {
         if (Object.hasOwn(persona, field)) defineOwnEnumerableProperty(target, key, structuredClone(persona[field]))
         else delete target[key]
+    }
+    const appearancePreset = database.appearancePresets?.[database.appearancePresetId] as unknown as Record<string, unknown> | undefined
+    if (appearancePreset) for (const field of APPEARANCE_PRESET_FIELDS) {
+        if (Object.hasOwn(appearancePreset, field)) defineOwnEnumerableProperty(target, field, structuredClone(appearancePreset[field]))
     }
     if (database.explicitGlobalChatVariables) database.globalChatVariables = structuredClone(database.explicitGlobalChatVariables)
 

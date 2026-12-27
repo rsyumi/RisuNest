@@ -43,7 +43,7 @@ function patchField(live: object, baseline: object, remote: object, field: strin
 }
 
 const ROOT_RECORD_EXISTENCE = ['modules', 'loadouts', 'customModels']
-const ROOT_ORDERS = ['modules', 'plugins', 'personas', 'loadouts', 'customModels'] as const
+const ROOT_ORDERS = ['modules', 'plugins', 'personas', 'appearancePresets', 'loadouts', 'customModels'] as const
 
 /** The root parts the applied keys read: a field, a member or an order each, never the whole root. */
 function planUnitRootReads(keys: readonly string[][], allowLocalFields: boolean): RootReadPlan {
@@ -55,6 +55,8 @@ function planUnitRootReads(keys: readonly string[][], allowLocalFields: boolean)
         else if (kind === 'preset-protected') planRootMember(plan, 'protectedPresetValues', id)
         else if (kind === 'persona') planRootMember(plan, 'personas', id)
         else if (kind === 'exists' && id === 'persona') planRootMember(plan, 'personas', field)
+        else if (kind === 'appearance-preset') planRootMember(plan, 'appearancePresets', id)
+        else if (kind === 'exists' && id === 'appearance-preset') planRootMember(plan, 'appearancePresets', field)
         else if ((kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) planRootMember(plan, id, field)
         else if (kind === 'order' && (ROOT_ORDERS as readonly string[]).includes(id)) plan.orders.add(id as typeof ROOT_ORDERS[number])
         else if (kind === 'order' && id === 'characters') plan.fields.add('characterOrder')
@@ -75,14 +77,14 @@ export async function applyLwwWorkingSetUnits(
     }).map((value) => [value.chaId,value]))
     let keys = affectedKeys.map((key) => JSON.parse(key) as string[])
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
-        .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(b[1])))
+        .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona', 'appearancePresetId'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona', 'appearancePresetId'].includes(b[1])))
     const summaries = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readCharacterSummary']>>>()
     for (const [kind, id] of keys) if (kind === 'archive' && !summaries.has(id)) summaries.set(id, await store.readCharacterSummary(id))
     // An archived character has only its summary left to read.
     keys = keys.filter(([kind, id, owner]) => !(['character', 'conversation', 'messages'].includes(kind) && summaries.get(id)?.archived
         || kind === 'order' && id === 'conversations' && summaries.get(owner)?.archived))
     const root = await readRootPlan(store, planUnitRootReads(keys, allowLocalFields))
-    const member = <T>(field: 'personas' | 'modules' | 'plugins' | 'loadouts' | 'customModels', name: string): T | undefined => {
+    const member = <T>(field: 'personas' | 'appearancePresets' | 'modules' | 'plugins' | 'loadouts' | 'customModels', name: string): T | undefined => {
         const members = root?.members[field] as Record<string, T> | undefined
         return members && Object.hasOwn(members, name) ? members[name] : undefined
     }
@@ -199,19 +201,27 @@ export async function applyLwwWorkingSetUnits(
             }
             const remote = { ...fields }
             // A removed selection selects the first record.
-            if ((id === 'botPresetsId' || id === 'selectedPersona') && !Object.hasOwn(remote, id)) remote[id] = 0
+            if ((id === 'botPresetsId' || id === 'selectedPersona' || id === 'appearancePresetId') && !Object.hasOwn(remote, id)) remote[id] = 0
             if (id === 'botPresetsId' && typeof remote[id] === 'string') remote[id] = Math.max(0, database.botPresets.findIndex((value) => value?.['id'] === remote[id]))
             if (id === 'selectedPersona' && typeof remote[id] === 'string') remote[id] = Math.max(0, database.personas?.findIndex((value) => value.id === remote[id]) ?? 0)
+            if (id === 'appearancePresetId' && typeof remote[id] === 'string') remote[id] = Math.max(0, database.appearancePresets?.findIndex((value) => value.id === remote[id]) ?? 0)
             const before = { ...baseline.root } as unknown as Record<string, unknown>
             if (id === 'botPresetsId' && typeof before[id] === 'string') before[id] = Math.max(0, database.botPresets.findIndex((value) => value?.['id'] === before[id]))
             if (id === 'selectedPersona' && typeof before[id] === 'string') before[id] = Math.max(0, database.personas?.findIndex((value) => value.id === before[id]) ?? 0)
+            if (id === 'appearancePresetId' && typeof before[id] === 'string') before[id] = Math.max(0, database.appearancePresets?.findIndex((value) => value.id === before[id]) ?? 0)
             patchField(database, before, remote, id)
             if (id === 'botPresetsId') placeSelectedBody()
             if (Object.hasOwn(fields, id)) (baseline.root as unknown as Record<string, unknown>)[id] = canonicalClone(fields[id])
             else delete (baseline.root as unknown as Record<string, unknown>)[id]
             // The record a received index or unresolved selection lands on is not a local selection to save.
-            if (id === 'botPresetsId' || id === 'selectedPersona') {
-                const records: readonly ({ id?: unknown } | undefined)[] = (id === 'botPresetsId' ? database.botPresets : database.personas) ?? []
+            if (id === 'botPresetsId' || id === 'selectedPersona' || id === 'appearancePresetId') {
+                const records: readonly ({ id?: unknown } | undefined)[] = (
+                    id === 'botPresetsId'
+                        ? database.botPresets
+                        : id === 'selectedPersona'
+                            ? database.personas
+                            : database.appearancePresets
+                ) ?? []
                 const received = fields[id], index = database[id]
                 if ((typeof received !== 'string' || !records.some((value) => value?.id === received)) && index === remote[id]) {
                     const fallbackId = records[index]?.id
@@ -285,6 +295,30 @@ export async function applyLwwWorkingSetUnits(
                 baseline.root.personas = personas
                 patchField(live, before, remote, field)
             }
+        } else if (root && kind === 'exists' && id === 'appearance-preset') {
+            const before = baseline.root.appearancePresets ?? [], live = database.appearancePresets ?? []
+            const previous = before.find((value) => value.id === field), current = live.find((value) => value.id === field), remote = member<typeof live[number]>('appearancePresets', field)
+            const replace = (values: typeof live) => remote ? [...values.filter((value) => value.id !== field), canonicalClone(remote)] : values.filter((value) => value.id !== field)
+            // A deleted ID is retired, so a local edit under it could never be saved.
+            if (!remote || canonicalValuesEqual(previous ?? null, current ?? null)) {
+                const selectedId = live[database.appearancePresetId]?.id
+                database.appearancePresets = replace(live)
+                const index = database.appearancePresets.findIndex((value) => value.id === selectedId)
+                database.appearancePresetId = Math.max(0, index)
+                // The fallback after a remote deletion is not a local selection to save.
+                if (index < 0) (baseline.root as unknown as Record<string, unknown>).appearancePresetId = database.appearancePresets[database.appearancePresetId]?.id ?? database.appearancePresetId
+            }
+            baseline.root.appearancePresets = replace(before)
+        } else if (root && kind === 'appearance-preset') {
+            const live = database.appearancePresets?.find((value) => value.id === id)
+            const index = baseline.root.appearancePresets?.findIndex((value) => value.id === id) ?? -1
+            const remote = member<NonNullable<typeof live>>('appearancePresets', id)
+            if (live && index >= 0 && remote) {
+                const presets = [...baseline.root.appearancePresets!]
+                const before = presets[index] = { ...presets[index] }
+                baseline.root.appearancePresets = presets
+                patchField(live, before, remote, field)
+            }
         } else if (root && (kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
             const live = database as unknown as Record<string, unknown[]>, before = baseline.root as unknown as Record<string, unknown[]>
@@ -319,15 +353,20 @@ export async function applyLwwWorkingSetUnits(
             const sort = (chats: Chat[]) => [...chats].sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
             if (canonicalValuesEqual(live.chats.map((value) => value.id), before.chats.map((value) => value.id))) live.chats = sort(live.chats)
             before.chats = sort(before.chats)
-        } else if (root && kind === 'order' && ['modules', 'plugins', 'personas', 'loadouts', 'customModels'].includes(id)) {
+        } else if (root && kind === 'order' && ['modules', 'plugins', 'personas', 'appearancePresets', 'loadouts', 'customModels'].includes(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
             const order = new Map((root.orders[id as typeof ROOT_ORDERS[number]] ?? []).map((name, index) => [name, index]))
             const sort = (values: Record<string, unknown>[] = []) => [...values].sort((a,b) => (order.get(a[identity]) ?? Infinity) - (order.get(b[identity]) ?? Infinity))
             const live = database as unknown as Record<string, Record<string, unknown>[]>, before = baseline.root as unknown as Record<string, Record<string, unknown>[]>
             if (canonicalValuesEqual((live[id] ?? []).map((value) => value[identity]), (before[id] ?? []).map((value) => value[identity]))) {
-                const selectedId = id === 'personas' ? database.personas?.[database.selectedPersona]?.id : undefined
+                const selectedId = id === 'personas'
+                    ? database.personas?.[database.selectedPersona]?.id
+                    : id === 'appearancePresets'
+                        ? database.appearancePresets?.[database.appearancePresetId]?.id
+                        : undefined
                 live[id] = sort(live[id])
                 if (id === 'personas') database.selectedPersona = Math.max(0, database.personas?.findIndex((value) => value.id === selectedId) ?? 0)
+                if (id === 'appearancePresets') database.appearancePresetId = Math.max(0, database.appearancePresets?.findIndex((value) => value.id === selectedId) ?? 0)
             }
             before[id] = sort(before[id])
         } else if (root && kind === 'order' && id === 'characters') {

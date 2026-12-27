@@ -285,6 +285,37 @@ pub(crate) fn derive_identity_root(
             }
         }
     }
+    let appearance_presets = root.get("appearancePresets").and_then(Value::as_array);
+    let selected_appearance = match root.get("appearancePresetId") {
+        Some(Value::String(id)) => appearance_presets
+            .and_then(|presets| {
+                presets
+                    .iter()
+                    .position(|v| v.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            })
+            .unwrap_or(0),
+        Some(value) => value.as_u64().unwrap_or(0) as usize,
+        None => 0,
+    };
+    let appearance_preset = appearance_presets
+        .and_then(|presets| presets.get(selected_appearance))
+        .cloned();
+    if root.contains_key("appearancePresetId") {
+        root.insert(
+            "appearancePresetId".into(),
+            Value::from(selected_appearance),
+        );
+    }
+    if let Some(preset) = appearance_preset {
+        for field in super::lww::classification::APPEARANCE_PRESET_FIELDS {
+            if *field == "name" {
+                continue;
+            }
+            if let Some(value) = preset.get(*field) {
+                root.insert((*field).into(), value.clone());
+            }
+        }
+    }
     if let Some(value) = root.get("explicitGlobalChatVariables").cloned() {
         root.insert("globalChatVariables".into(), value);
     }

@@ -95,7 +95,10 @@ fn mutated_collections(mutations: &[super::RootMutation]) -> Option<WorkingSetCo
         .iter()
         .filter_map(|mutation| match mutation {
             super::RootMutation::Set { key, value }
-                if matches!(key.as_str(), "modules" | "loadouts" | "customModels" | "personas") =>
+                if matches!(
+                    key.as_str(),
+                    "modules" | "loadouts" | "customModels" | "personas" | "appearancePresets"
+                ) =>
             {
                 Some((key.clone(), value.clone()))
             }

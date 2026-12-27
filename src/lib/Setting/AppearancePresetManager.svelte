@@ -9,9 +9,11 @@
     import { DBState } from 'src/ts/stores.svelte'
     import type { ColorScheme } from 'src/ts/gui/colorscheme'
     import {
+        AppearancePresetImportError,
         DEFAULT_APPEARANCE_COLOR_SCHEME,
         addAppearancePreset,
         captureAppearancePresetFromDatabase,
+        commitAppearancePresetMutation,
         downloadAppearancePreset,
         duplicateAppearancePreset,
         flushActiveAppearancePreset,
@@ -42,7 +44,7 @@
     let visiblePresets = $derived<AppearancePreset[]>(
         DBState.db.appearancePresets?.length
             ? DBState.db.appearancePresets
-            : [captureAppearancePresetFromDatabase(DBState.db, 'Default')],
+            : [captureAppearancePresetFromDatabase(DBState.db, appearanceText.defaultPresetName)],
     )
     let activeIndex = $derived(DBState.db.appearancePresets?.length ? DBState.db.appearancePresetId : 0)
 
@@ -83,7 +85,9 @@
             if (!name || name === previous) return false
             let renamed = false
             if (!(await run(async () => {
-                renamed = renameAppearancePreset(DBState.db, index, name, expected)
+                renamed = await commitAppearancePresetMutation(DBState.db, 'appearance-preset-rename', () =>
+                    renameAppearancePreset(DBState.db, index, name, expected),
+                )
             }))) return false
             if (!renamed) return false
             alertToast(language.presetRenamed(previous, name))
@@ -93,7 +97,9 @@
             const expected = snapshot()
             let added = -1
             if (!(await run(async () => {
-                added = duplicateAppearancePreset(DBState.db, index, ' (Copy)', expected)
+                added = await commitAppearancePresetMutation(DBState.db, 'appearance-preset-duplicate', () =>
+                    duplicateAppearancePreset(DBState.db, index, ' (Copy)', expected),
+                )
             }))) return false
             if (added < 0) return false
             const name = DBState.db.appearancePresets[added]?.name
@@ -108,7 +114,11 @@
             const expected = snapshot()
             const name = visiblePresets[index]?.name ?? ''
             if (!(await alertConfirm(`${language.removeConfirm}${name}`))) return false
-            if (!(await run(() => removeAppearancePreset(DBState.db, index, expected)))) return false
+            if (!(await run(() =>
+                commitAppearancePresetMutation(DBState.db, 'appearance-preset-remove', () =>
+                    removeAppearancePreset(DBState.db, index, expected),
+                ),
+            ))) return false
             alertToast(language.presetDeleted(name))
             return true
         },
@@ -116,7 +126,9 @@
             const expected = snapshot()
             let moved = false
             if (!(await run(async () => {
-                moved = moveAppearancePreset(DBState.db, from, to, expected)
+                moved = await commitAppearancePresetMutation(DBState.db, 'appearance-preset-move', () =>
+                    moveAppearancePreset(DBState.db, from, to, expected),
+                )
             }))) return false
             return moved
         },
@@ -130,15 +142,19 @@
         const expected = snapshot()
         let selected = false
         if (!(await run(async () => {
-            selected = await selectAppearancePreset(DBState.db, index, expected)
+            selected = await commitAppearancePresetMutation(DBState.db, 'appearance-preset-select', () =>
+                selectAppearancePreset(DBState.db, index, expected),
+            )
         }))) return
         if (selected) close()
     }
 
     async function addNew() {
-        await run(async () => {
-            addAppearancePreset(DBState.db, appearanceText.newPresetName)
-        })
+        await run(() =>
+            commitAppearancePresetMutation(DBState.db, 'appearance-preset-add', () =>
+                addAppearancePreset(DBState.db, appearanceText.newPresetName),
+            ),
+        )
     }
 
     async function exportPreset(index: number) {
@@ -155,12 +171,22 @@
 
     async function importFromFile() {
         try {
-            const imported = await importAppearancePresetFile(DBState.db)
+            const imported = await importAppearancePresetFile(() => DBState.db)
             if (imported) {
                 alertToast(format(appearanceText.imported, imported.name))
             }
-        } catch {
-            alertError(appearanceText.importError)
+        } catch (error) {
+            if (error instanceof AppearancePresetImportError) {
+                if (error.code === 'background-too-large') {
+                    alertError(appearanceText.importBackgroundTooLarge)
+                } else if (error.code === 'background-save-failed') {
+                    alertError(appearanceText.importBackgroundSaveError)
+                } else {
+                    alertError(appearanceText.importError)
+                }
+            } else {
+                alertError(language.presetActionFailed)
+            }
         }
     }
 </script>

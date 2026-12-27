@@ -26,7 +26,7 @@
     ></span>
     <div class="min-w-0 flex-1">
         <div class="text-xs text-subtext">{language.risuNest.appearancePresets.title}</div>
-        <div class="font-medium truncate">{activePreset?.name ?? 'Default'}</div>
+        <div class="font-medium truncate">{activePreset?.name ?? language.risuNest.appearancePresets.defaultPresetName}</div>
     </div>
     <Button
         size="md"

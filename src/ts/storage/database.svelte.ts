@@ -15,7 +15,6 @@ import {
     deriveEffectiveAppearanceMirrors,
     flushActiveAppearancePreset,
     normalizeAppearancePresetState,
-    prepareImportedAppearanceState,
     type AppearancePreset,
 } from '../gui/appearancePresets';
 import type { PromptItem, PromptSettings } from '../process/prompt';
@@ -2324,7 +2323,6 @@ export function getExplicitGlobalChatVariables(db: Database = getDatabase()): Re
 
 export function prepareImportedIdentityState(db: Database): void {
     identity.prepareImportedIdentityState(db)
-    prepareImportedAppearanceState(db)
 }
 
 identity.observeEffectivePresetDerive({

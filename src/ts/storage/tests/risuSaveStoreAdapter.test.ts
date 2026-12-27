@@ -97,6 +97,12 @@ describe('RisuSave persistent store adapter', () => {
         const database = structuredClone(risuSaveFixtureDatabase)
         Object.assign(database, { temperature: 999, username: 'stale', personaPrompt: 'stale', selectedPersona: 0,
             personas: [{id:'persona',name:'Current persona',personaPrompt:'Current prompt',icon:'current.png',note:'Current note'}],
+            customCSS: '.stale-root {}',
+            appearancePresetId: 1,
+            appearancePresets: [
+                { id: 'ap-first', name: 'First', customCSS: '.first {}' },
+                { id: 'ap-second', name: 'Second', customCSS: '.second-active {}' },
+            ],
             explicitGlobalChatVariables: {explicit:'saved'}, globalChatVariables:{bound:'runtime'},
             protectedPresetValues:{seperateModels:['protected']}, doNotChangeSeperateModels:true,
         })
@@ -106,9 +112,10 @@ describe('RisuSave persistent store adapter', () => {
         const imported = await store.replaceFromDatabase(database)
         const decoded = await decodeRisuSave(await concatenate(streamRisuSaveFromStore(store, imported.revision)))
         expect(decoded).toMatchObject({temperature:42,username:'Current persona',personaPrompt:'Current prompt',
+            appearancePresetId:1,customCSS:'.second-active {}',
             NAIsettings:{current:true},presetRegex:[{current:true}],reasoningEffort:'high',seperateModels:['protected'],globalChatVariables:{explicit:'saved'}})
         expect(decoded.globalChatVariables).not.toHaveProperty('bound')
-        expect((await store.readRoot()).value).toMatchObject({temperature:999,username:'stale'})
+        expect((await store.readRoot()).value).toMatchObject({temperature:999,username:'stale',customCSS:'.stale-root {}',appearancePresetId:'ap-second'})
     })
 
     it('exports a selection of a missing preset as no preset without another preset\'s mirrors', async () => {

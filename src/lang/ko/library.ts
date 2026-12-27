@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "외형 프리셋",
+        defaultPresetName: "기본",
         newPresetName: "새 프리셋",
         exported: "\"{0}\" 외형 프리셋을 내보냈습니다.",
         imported: "\"{0}\" 외형 프리셋을 불러왔습니다.",
         importError: "올바른 외형 프리셋 파일이 아닙니다.",
+        importBackgroundTooLarge: "프리셋 배경 이미지가 허용된 최대 크기를 초과했습니다.",
+        importBackgroundSaveError: "프리셋 배경 이미지를 저장하지 못했습니다.",
         exportError: "외형 프리셋을 내보내지 못했습니다.",
         cannotDeleteLast: "최소 하나의 외형 프리셋은 남아 있어야 합니다.",
     },

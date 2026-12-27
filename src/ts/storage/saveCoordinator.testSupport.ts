@@ -139,18 +139,20 @@ export function oracleRootChanges(baseline: string | null, root: object): Oracle
         return false
     })
     rootMutations = rootMutations.filter((mutation) => {
-        if (!['explicitGlobalChatVariables', 'protectedPresetValues', 'personas'].includes(mutation.key)) return true
-        const after = mutation.type === 'set' ? mutation.value : mutation.key === 'personas' ? [] : {}
+        if (!['explicitGlobalChatVariables', 'protectedPresetValues', 'personas', 'appearancePresets'].includes(mutation.key)) return true
+        const isRecordByField = mutation.key === 'personas' || mutation.key === 'appearancePresets'
+        const after = mutation.type === 'set' ? mutation.value : isRecordByField ? [] : {}
         const prefix = mutation.key === 'protectedPresetValues' ? ['preset-protected'] : []
-        if (mutation.key === 'personas') {
-            const previous = new Map(((before.personas ?? []) as { id: string }[]).map((value) => [value.id, value]))
+        if (isRecordByField) {
+            const unitKind = mutation.key === 'personas' ? 'persona' : 'appearance-preset'
+            const previous = new Map(((before[mutation.key] ?? []) as { id: string }[]).map((value) => [value.id, value]))
             for (const value of after as { id: string }[]) {
-                if (!previous.has(value.id)) unitMutations.push({ key: JSON.stringify(['exists', 'persona', value.id]), type: 'set', value: true })
-                unitMutations.push(...diffFields(['persona', value.id], previous.get(value.id) as object ?? {}, value, new Set(['id'])))
+                if (!previous.has(value.id)) unitMutations.push({ key: JSON.stringify(['exists', unitKind, value.id]), type: 'set', value: true })
+                unitMutations.push(...diffFields([unitKind, value.id], previous.get(value.id) as object ?? {}, value, new Set(['id'])))
             }
             const next = new Set((after as { id: string }[]).map((value) => value.id))
-            for (const id of previous.keys()) if (!next.has(id)) unitMutations.push({ key: JSON.stringify(['exists', 'persona', id]), type: 'delete' })
-            if (canonicalJson([...previous.keys()]) !== canonicalJson([...next])) unitMutations.push({ key: JSON.stringify(['order', 'personas']), type: 'set', value: [...next] })
+            for (const id of previous.keys()) if (!next.has(id)) unitMutations.push({ key: JSON.stringify(['exists', unitKind, id]), type: 'delete' })
+            if (canonicalJson([...previous.keys()]) !== canonicalJson([...next])) unitMutations.push({ key: JSON.stringify(['order', mutation.key]), type: 'set', value: [...next] })
         } else {
             const fields = diffFields(prefix, (before[mutation.key] ?? {}) as object, after as object)
             if (mutation.key === 'explicitGlobalChatVariables') for (const value of fields) {

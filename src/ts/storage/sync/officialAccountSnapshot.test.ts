@@ -70,6 +70,11 @@ function makeDatabase(): Database {
     database.botPresets = database.botPresets.map((preset: object, index: number) => ({...preset, id: `synthetic-preset-${index}`}))
     database.customBackground = 'assets/background.png'
     database.userIcon = 'assets/user.png'
+    database.appearancePresets = [{
+        id: 'ap-1',
+        name: 'Alt',
+        customBackground: 'assets/appearance-bg.png',
+    }]
     database.modules = [{
         assets: [['module', 'assets/module.png', 'png']],
         icon: 'assets/module-icon.png',

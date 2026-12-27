@@ -254,6 +254,7 @@ impl FrozenRows {
                     "conversation" => super::unit_key(&["order", "conversations", &p[2]])?,
                     "preset" => super::unit_key(&["order", "presets"])?,
                     "persona" => super::unit_key(&["order", "personas"])?,
+                    "appearance-preset" => super::unit_key(&["order", "appearancePresets"])?,
                     other => super::unit_key(&["order", other])?,
                 }),
                 "record" => Some(super::unit_key(&["order", &p[1]])?),

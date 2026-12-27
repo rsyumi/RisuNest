@@ -131,10 +131,13 @@ export const library = {
     },
     appearancePresets: {
         title: "Darstellungs-Voreinstellungen",
+        defaultPresetName: "Standard",
         newPresetName: "Neue Voreinstellung",
         exported: "Darstellungs-Voreinstellung \"{0}\" exportiert.",
         imported: "Darstellungs-Voreinstellung \"{0}\" importiert.",
         importError: "Ungültige Datei für Darstellungs-Voreinstellungen.",
+        importBackgroundTooLarge: "Das Hintergrundbild der Voreinstellung überschreitet die maximal zulässige Größe.",
+        importBackgroundSaveError: "Das Hintergrundbild der Voreinstellung konnte nicht gespeichert werden.",
         exportError: "Die Darstellungs-Voreinstellung konnte nicht exportiert werden.",
         cannotDeleteLast: "Es muss mindestens eine Darstellungs-Voreinstellung bestehen bleiben.",
     },

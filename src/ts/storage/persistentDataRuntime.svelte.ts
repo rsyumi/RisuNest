@@ -137,6 +137,7 @@ export function createProductionStateAdapter(options: {
             const database = getDatabase()
             if (key === 'botPresetsId') return database.botPresets?.[database.botPresetsId]?.['id'] ?? value
             if (key === 'selectedPersona') return database.personas?.[database.selectedPersona]?.id ?? value
+            if (key === 'appearancePresetId') return database.appearancePresets?.[database.appearancePresetId]?.id ?? value
             return value
         },
         characters: residentCharacters,

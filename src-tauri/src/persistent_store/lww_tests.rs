@@ -1898,11 +1898,19 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
         change(&["preset", "shared-preset", "openrouterRequestModelName"], 10, serde_json::json!("Synthetic model")),
         change(&["conversation", "char", "conv", "authorNotePreset"], 10, serde_json::json!("note-preset")),
         change(&["conversation", "char", "local", "authorNotePreset"], 10, serde_json::json!("second-preset")),
+        change(&["exists", "appearance-preset", "ap-1"], 10, serde_json::json!(true)),
+        change(&["exists", "appearance-preset", "ap-2"], 10, serde_json::json!(true)),
+        change(&["appearance-preset", "ap-1", "name"], 10, serde_json::json!("Alpha")),
+        change(&["appearance-preset", "ap-1", "customCSS"], 10, serde_json::json!(".alpha {}")),
+        change(&["appearance-preset", "ap-1", "guiHTML"], 10, serde_json::json!("<div>absent</div>")),
+        change(&["appearance-preset", "ap-2", "name"], 10, serde_json::json!("Beta")),
+        change(&["order", "appearancePresets"], 10, serde_json::json!(["ap-2", "ap-1"])),
+        change(&["root", "appearancePresetId"], 10, serde_json::json!("ap-1")),
     ], vec![]);
     // That build kept no body for a large unit of a field it did not share.
     let absent = UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(b"\"absent\""))).unwrap();
     store.connection.execute(
-        "UPDATE lww_units SET value=?1 WHERE json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='conv'",
+        "UPDATE lww_units SET value=?1 WHERE (json_extract(key,'$[3]')='authorNotePreset' AND json_extract(key,'$[2]')='conv') OR (json_extract(key,'$[0]')='appearance-preset' AND json_extract(key,'$[1]')='ap-1' AND json_extract(key,'$[2]')='guiHTML')",
         [serde_json::to_string(&absent).unwrap()],
     ).unwrap();
     // A retained list alone does not make a field readable.
@@ -1927,6 +1935,8 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     });
     edit_root(&mut store, |transaction, generation| {
         crate::persistent_store::root_store::delete_field(transaction, generation, "blockedRealmCreators").unwrap();
+        crate::persistent_store::root_store::delete_field(transaction, generation, "appearancePresets").unwrap();
+        crate::persistent_store::root_store::delete_field(transaction, generation, "appearancePresetId").unwrap();
     });
     store.connection.execute("DELETE FROM meta WHERE key='projectedSharedFields'", []).unwrap();
     clear_outbox(&mut store);
@@ -1942,7 +1952,16 @@ fn opening_projects_received_units_of_newly_shared_fields_once_without_publishin
     assert_eq!(local["onboardingDone"], true);
     assert!(local.get("authorNotePreset").is_none());
     assert_eq!(store.read_character("char", None).unwrap().unwrap().value["onboarding"], onboarding);
-    assert_eq!(store.read_root(None).unwrap().value["blockedRealmCreators"], blocked);
+    let root = store.read_root(None).unwrap().value;
+    assert_eq!(root["blockedRealmCreators"], blocked);
+    assert_eq!(root["appearancePresetId"], "ap-1");
+    assert_eq!(
+        root["appearancePresets"],
+        serde_json::json!([
+            {"id": "ap-2", "name": "Beta"},
+            {"id": "ap-1", "name": "Alpha", "customCSS": ".alpha {}"},
+        ])
+    );
     let preset = store.read_preset("shared-preset", None).unwrap().unwrap().value;
     assert_eq!(preset["openrouterRequestModelName"], "Synthetic model");
     assert_eq!(store.revision().unwrap(), revision + 1);
@@ -4004,4 +4023,149 @@ fn root_rewrites_write_what_the_parsed_root_writes() {
         let text = get(active);
         assert_eq!(text.contains(r#""f":1E5"#) && text.contains(r#""n":1.50"#), typed, "{text}");
     }
+}
+
+#[test]
+fn appearance_presets_sync_by_record_field_and_stable_id() {
+    let (_dir, mut source) = store();
+    let stage = source.replace_begin().unwrap().staging_id;
+    source
+        .replace_put_root(
+            &stage,
+            &serde_json::json!({
+                "appearancePresetId": "ap-alpha",
+                "appearancePresets": [
+                    {"id": "ap-alpha", "name": "Alpha", "customCSS": ".alpha {}"},
+                    {"id": "ap-beta", "name": "Beta", "customCSS": ".beta {}"}
+                ]
+            }),
+        )
+        .unwrap();
+    source.replace_commit(&stage, Some(0)).unwrap();
+
+    // Local edit touches only Alpha's customCSS and stores an oversized guiHTML as an object unit.
+    let large_html = format!("<div>{}</div>", "x".repeat(MAX_INLINE_UNIT_BYTES + 1024));
+    save(
+        &mut source,
+        vec![
+            mutation(
+                &["appearance-preset", "ap-alpha", "customCSS"],
+                serde_json::json!(".alpha-local {}"),
+            ),
+            mutation(
+                &["appearance-preset", "ap-alpha", "guiHTML"],
+                serde_json::json!(large_html),
+            ),
+        ],
+    );
+    assert!(matches!(
+        read_unit(&source.connection, &unit_key(&["appearance-preset", "ap-alpha", "guiHTML"]).unwrap()).unwrap(),
+        Some((_, UnitValue::Object { .. }))
+    ));
+
+    // A peer receiving the published units (including the oversized object guiHTML) projects them identically.
+    let (_peer_dir, mut peer) = store();
+    let outbox = source.lww_read_outbox(0.into(), 100).unwrap().entries;
+    copy_objects(&source, &peer);
+    receive(
+        &mut peer,
+        "sync-large-appearance-preset",
+        outbox
+            .into_iter()
+            .map(|entry| Change { key: entry.key, stamp: entry.stamp, value: entry.value })
+            .collect(),
+        vec![],
+    );
+    let peer_root = peer.read_root(None).unwrap().value;
+    assert_eq!(peer_root["appearancePresetId"], "ap-alpha");
+    assert_eq!(
+        peer_root["appearancePresets"],
+        serde_json::json!([
+            {"id": "ap-alpha", "name": "Alpha", "customCSS": ".alpha-local {}", "guiHTML": large_html},
+            {"id": "ap-beta", "name": "Beta", "customCSS": ".beta {}"}
+        ])
+    );
+
+    let later = source.lww_clock_state().unwrap().issued.unwrap().physical_ms.0 + 1;
+
+    // Concurrent remote edit modifies Beta's customCSS and reorders [Beta, Alpha].
+    receive(
+        &mut source,
+        "remote-appearance-edit",
+        vec![
+            change(
+                &["appearance-preset", "ap-beta", "customCSS"],
+                later,
+                serde_json::json!(".beta-remote {}"),
+            ),
+            change(
+                &["order", "appearancePresets"],
+                later,
+                serde_json::json!(["ap-beta", "ap-alpha"]),
+            ),
+        ],
+        vec![],
+    );
+
+    let root = source.read_root(None).unwrap().value;
+    assert_eq!(root["appearancePresetId"], "ap-alpha");
+    assert_eq!(
+        root["appearancePresets"],
+        serde_json::json!([
+            {"id": "ap-beta", "name": "Beta", "customCSS": ".beta-remote {}"},
+            {"id": "ap-alpha", "name": "Alpha", "customCSS": ".alpha-local {}", "guiHTML": large_html}
+        ])
+    );
+
+    // Same-field LWW conflict on Alpha's customCSS: higher stamp wins, lower stamp is ignored.
+    receive(
+        &mut source,
+        "remote-appearance-conflict-newer",
+        vec![change(
+            &["appearance-preset", "ap-alpha", "customCSS"],
+            later + 10,
+            serde_json::json!(".alpha-newer {}"),
+        )],
+        vec![],
+    );
+    receive(
+        &mut source,
+        "remote-appearance-conflict-older",
+        vec![change(
+            &["appearance-preset", "ap-alpha", "customCSS"],
+            later + 5,
+            serde_json::json!(".alpha-older {}"),
+        )],
+        vec![],
+    );
+    let root = source.read_root(None).unwrap().value;
+    assert_eq!(root["appearancePresets"][1]["customCSS"], ".alpha-newer {}");
+
+    // Deleting Beta retires its child field units in lww_units and removes it from the collection.
+    receive(
+        &mut source,
+        "remote-appearance-delete",
+        vec![Change {
+            key: unit_key(&["exists", "appearance-preset", "ap-beta"]).unwrap(),
+            stamp: stamp(later + 20),
+            value: UnitValue::Deleted,
+        }],
+        vec![],
+    );
+    let beta_children: i64 = source
+        .connection
+        .query_row(
+            "SELECT count(*) FROM lww_units WHERE json_extract(key,'$[0]')='appearance-preset' AND json_extract(key,'$[1]')='ap-beta'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(beta_children, 0);
+    let root = source.read_root(None).unwrap().value;
+    assert_eq!(
+        root["appearancePresets"],
+        serde_json::json!([
+            {"id": "ap-alpha", "name": "Alpha", "customCSS": ".alpha-newer {}", "guiHTML": large_html}
+        ])
+    );
 }

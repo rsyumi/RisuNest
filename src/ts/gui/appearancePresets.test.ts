@@ -1,43 +1,43 @@
+import { get } from 'svelte/store'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Database } from '../storage/database.svelte'
+import {
+    appearancePresetBoundaryMocks as runtimeMocks,
+    resetAppearancePresetBoundaryMocks,
+} from './appearancePresets.testSupport'
 
-const runtimeMocks = vi.hoisted(() => ({
-    updateColorScheme: vi.fn(),
-    updateTextThemeAndCSS: vi.fn(),
-    updateAnimationSpeed: vi.fn(),
-    updateRadiusScale: vi.fn(),
-    updateGuisize: vi.fn(),
-    downloadFile: vi.fn(async () => true),
-    readImage: vi.fn(async (): Promise<Uint8Array | null> => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])),
-    excluded: false,
-}))
+vi.mock('./colorscheme', async () => {
+    const { appearancePresetBoundaryMocks } = await import('./appearancePresets.testSupport')
+    return {
+        updateColorScheme: appearancePresetBoundaryMocks.updateColorScheme,
+        updateTextThemeAndCSS: appearancePresetBoundaryMocks.updateTextThemeAndCSS,
+    }
+})
+vi.mock('./receivedDisplaySettings', async () => {
+    const support = await import('./appearancePresets.testSupport')
+    return support.appearanceReceivedDisplayStub(support.appearancePresetBoundaryMocks)
+})
+vi.mock('../globalApi.svelte', async () => {
+    const support = await import('./appearancePresets.testSupport')
+    return support.appearanceGlobalApiStub(support.appearancePresetBoundaryMocks)
+})
+vi.mock('../util', async () => {
+    const support = await import('./appearancePresets.testSupport')
+    return support.appearanceUtilStub(support.appearancePresetBoundaryMocks)
+})
+vi.mock('../storage/database.svelte', async () => {
+    const support = await import('./appearancePresets.testSupport')
+    return support.appearanceDatabaseStub(support.appearancePresetBoundaryMocks)
+})
 
-vi.mock('./colorscheme', () => ({
-    updateColorScheme: runtimeMocks.updateColorScheme,
-    updateTextThemeAndCSS: runtimeMocks.updateTextThemeAndCSS,
-}))
-vi.mock('./animation', () => ({
-    updateAnimationSpeed: runtimeMocks.updateAnimationSpeed,
-}))
-vi.mock('./radius', () => ({
-    updateRadiusScale: runtimeMocks.updateRadiusScale,
-}))
-vi.mock('./guisize', () => ({
-    updateGuisize: runtimeMocks.updateGuisize,
-}))
-vi.mock('./receivedDisplaySettings', () => ({
-    isThemeExcluded: () => runtimeMocks.excluded,
-}))
-vi.mock('../globalApi.svelte', () => ({
-    downloadFile: runtimeMocks.downloadFile,
-    readImage: runtimeMocks.readImage,
-}))
-
+import { sideBarSize } from './guisize'
 import {
     APPEARANCE_PRESET_FILE_TYPE,
     APPEARANCE_PRESET_FILE_VERSION,
+    AppearancePresetImportError,
     MAX_APPEARANCE_BACKGROUND_BYTES,
     addAppearancePreset,
+    commitAppearancePresetMutation,
     createAppearancePreset,
     deriveEffectiveAppearanceMirrors,
     downloadAppearancePreset,
@@ -45,6 +45,7 @@ import {
     ensureAppearancePresets,
     flushActiveAppearancePreset,
     getAppearancePresetDownloadName,
+    importAppearancePresetFile,
     moveAppearancePreset,
     normalizeAppearancePresetState,
     parseAppearancePresetImport,
@@ -129,19 +130,14 @@ function makeDb(overrides: Partial<Database> = {}): Database {
     } as unknown as Database
     normalizeAppearancePresetState(db)
     ensureAppearancePresets(db)
+    runtimeMocks.currentDb = db
     return db
 }
 
 describe('appearancePresets', () => {
     beforeEach(() => {
-        runtimeMocks.updateColorScheme.mockClear()
-        runtimeMocks.updateTextThemeAndCSS.mockClear()
-        runtimeMocks.updateAnimationSpeed.mockClear()
-        runtimeMocks.updateRadiusScale.mockClear()
-        runtimeMocks.updateGuisize.mockClear()
-        runtimeMocks.downloadFile.mockReset().mockResolvedValue(true)
-        runtimeMocks.readImage.mockReset().mockResolvedValue(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]))
-        runtimeMocks.excluded = false
+        resetAppearancePresetBoundaryMocks(runtimeMocks)
+        sideBarSize.set(0)
     })
 
     it('keeps untouched databases lazy on normalize and captures existing settings on first materialization', () => {
@@ -174,6 +170,8 @@ describe('appearancePresets', () => {
         // Optional fields that were undefined on the legacy DB are left untouched.
         expect(legacyDb.roundIcons).toBeUndefined()
         expect(legacyDb.textScreenColor).toBeUndefined()
+        expect(createAppearancePreset('ClampedLow', { radiusScale: -1 }).radiusScale).toBe(0)
+        expect(createAppearancePreset('ClampedHigh', { radiusScale: 5 }).radiusScale).toBe(1.5)
     })
 
     it('flushes live edits into the active preset only when an appearance field changes', () => {
@@ -215,6 +213,7 @@ describe('appearancePresets', () => {
             zoomsize: 90,
             radiusScale: 1.25,
             animationSpeed: 0.2,
+            sideBarSize: 2,
             customBackground: 'assets/second.png',
             menuSideBar: true,
         })
@@ -241,9 +240,10 @@ describe('appearancePresets', () => {
 
         expect(runtimeMocks.updateColorScheme).toHaveBeenCalledOnce()
         expect(runtimeMocks.updateTextThemeAndCSS).toHaveBeenCalledOnce()
-        expect(runtimeMocks.updateAnimationSpeed).toHaveBeenCalledOnce()
-        expect(runtimeMocks.updateRadiusScale).toHaveBeenCalledOnce()
-        expect(runtimeMocks.updateGuisize).toHaveBeenCalledOnce()
+        expect(document.documentElement.style.getPropertyValue('--risu-animation-speed')).toBe('0.2s')
+        expect(document.documentElement.style.getPropertyValue('--risu-radius-scale')).toBe('1.25')
+        expect(document.documentElement.style.getPropertyValue('--sidebar-size')).toBe('32rem')
+        expect(get(sideBarSize)).toBe(2)
 
         // Switch back and verify the live edit was retained.
         await selectAppearancePreset(db, 0)
@@ -284,6 +284,23 @@ describe('appearancePresets', () => {
         expect(db.appearancePresetId).toBe(0)
         expect(db.appearancePresets[0].name).toBe('Second Renamed')
 
+        // Moving an inactive entry from after active to before active shifts active index forward.
+        expect(moveAppearancePreset(db, 3, 0)).toBe(true)
+        expect(db.appearancePresetId).toBe(1)
+        expect(db.appearancePresets[1].name).toBe('Second Renamed')
+
+        // Moving an inactive entry from before active to after active shifts active index backward.
+        expect(moveAppearancePreset(db, 0, 4)).toBe(true)
+        expect(db.appearancePresetId).toBe(0)
+        expect(db.appearancePresets[0].name).toBe('Second Renamed')
+
+        // Removing an inactive entry before active shifts active index backward without changing mirrors.
+        expect(moveAppearancePreset(db, 0, 2)).toBe(true)
+        expect(db.appearancePresetId).toBe(1)
+        expect(await removeAppearancePreset(db, 0)).toBe(true)
+        expect(db.appearancePresetId).toBe(0)
+        expect(db.appearancePresets[0].name).toBe('Second Renamed')
+
         // Removing the active preset switches to the next remaining preset and applies it.
         db.appearancePresets[1].customCSS = '.fallback {}'
         expect(await removeAppearancePreset(db, 0)).toBe(true)
@@ -291,7 +308,6 @@ describe('appearancePresets', () => {
         expect(db.customCSS).toBe('.fallback {}')
 
         // Removing the final remaining preset is rejected with LastPresetRemovalError.
-        await removeAppearancePreset(db, 1)
         await removeAppearancePreset(db, 1)
         expect(db.appearancePresets).toHaveLength(1)
         await expect(removeAppearancePreset(db, 0)).rejects.toBeInstanceOf(LastPresetRemovalError)
@@ -440,19 +456,44 @@ describe('appearancePresets', () => {
         expect(db.appearancePresets[0]).toBe(originalRef)
         expect(db.appearancePresets[0].customCSS).toBe('.after {}')
 
-        // Imported backups assign unique IDs and fold live display edits into the active preset.
+        // Imported backups assign unique IDs, resolve UUID selection, and keep materialized presets
+        // authoritative over loose root display fields (Option 2).
         const imported = {
             ...db,
             customCSS: '.from-legacy-save {}',
             appearancePresets: [
-                { id: 'dup', name: 'A', customCSS: '.old {}' },
-                { id: 'dup', name: 'B', customCSS: '.b {}' },
+                { id: 'dup', name: 'A', customCSS: '.preset-a {}' },
+                { id: 'dup', name: 'B', customCSS: '.preset-b {}' },
             ],
             appearancePresetId: 0,
         } as unknown as Database
         prepareImportedAppearanceState(imported)
         expect(imported.appearancePresets[0].id).not.toBe(imported.appearancePresets[1].id)
-        expect(imported.appearancePresets[0].customCSS).toBe('.from-legacy-save {}')
+        expect(imported.appearancePresets[0].customCSS).toBe('.preset-a {}')
+
+        const importedByUuid = {
+            ...db,
+            appearancePresets: [
+                { id: 'preset-a', name: 'A', customCSS: '.preset-a {}' },
+                { id: 'preset-b', name: 'B', customCSS: '.preset-b {}' },
+            ],
+            appearancePresetId: 'preset-b',
+        } as unknown as Database
+        prepareImportedAppearanceState(importedByUuid)
+        expect(importedByUuid.appearancePresetId).toBe(1)
+
+        // Calling prepareImportedAppearanceState on a previously tracked db clears stale tracking
+        // so a subsequent flush does not write pre-import root values into the previously tracked preset.
+        db.appearancePresets = [
+            createAppearancePreset('TrackedA', { id: originalId, customCSS: '.imported-a {}' }),
+            createAppearancePreset('TrackedB', { id: 'preset-b', customCSS: '.imported-b {}' }),
+        ]
+        ;(db as unknown as { appearancePresetId: unknown }).appearancePresetId = 'preset-b'
+        db.customCSS = '.stale-before-import {}'
+        prepareImportedAppearanceState(db)
+        expect(db.appearancePresetId).toBe(1)
+        flushActiveAppearancePreset(db)
+        expect(db.appearancePresets[0].customCSS).toBe('.imported-a {}')
     })
 
     it('rejects preset mutations when expectedNames no longer matches the list', async () => {
@@ -469,10 +510,10 @@ describe('appearancePresets', () => {
         await expect(downloadAppearancePreset(db, 1, stale)).rejects.toBeInstanceOf(PresetListChangedError)
     })
 
-    it('fails export when customBackground cannot be read or exceeds the shared 25 MiB limit, and honors save cancel', async () => {
+    it('fails export when customBackground cannot be read or exceeds the size limit, and honors save cancel', async () => {
+        expect(MAX_APPEARANCE_BACKGROUND_BYTES).toBe(25 * 1024 * 1024)
         const db = makeDb({ customBackground: 'assets/missing.png' })
 
-        // Missing or unreadable background image throws instead of silently exporting without it.
         await expect(serializeAppearancePresetForExport(db.appearancePresets[0])).rejects.toThrow()
         await expect(serializeAppearancePresetForExport(db.appearancePresets[0], async () => null)).rejects.toThrow()
         await expect(serializeAppearancePresetForExport(db.appearancePresets[0], async () => new Uint8Array())).rejects.toThrow()
@@ -480,29 +521,109 @@ describe('appearancePresets', () => {
         runtimeMocks.readImage.mockRejectedValueOnce(new Error('ENOENT'))
         await expect(downloadAppearancePreset(db, 0)).rejects.toThrow('ENOENT')
 
-        // Oversized background image is rejected symmetrically on export and import.
-        const tooLarge = new Uint8Array(MAX_APPEARANCE_BACKGROUND_BYTES + 1)
-        await expect(serializeAppearancePresetForExport(db.appearancePresets[0], async () => tooLarge)).rejects.toThrow(/maximum allowed size/i)
+        const smallLimit = 16 // 16 % 3 === 1, exercises `==` base64 padding like 25 MiB.
+        const tooLarge = new Uint8Array(smallLimit + 1)
+        tooLarge.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        await expect(
+            serializeAppearancePresetForExport(db.appearancePresets[0], async () => tooLarge, {
+                maxBackgroundBytes: smallLimit,
+            }),
+        ).rejects.toThrow(/maximum allowed size/i)
 
-        // Exact 25 MiB binary is accepted on both export and import (tests base64 == padding calculation).
-        const exactLimit = new Uint8Array(MAX_APPEARANCE_BACKGROUND_BYTES)
-        exactLimit.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-        const exportedExact = await serializeAppearancePresetForExport(db.appearancePresets[0], async () => exactLimit)
-        const restoredExact = await parseAppearancePresetImport(exportedExact, async (bytes) => {
-            expect(bytes.byteLength).toBe(MAX_APPEARANCE_BACKGROUND_BYTES)
-            return 'assets/exact.png'
-        })
-        expect(restoredExact.customBackground).toBe('assets/exact.png')
-
-        // Reject import if backgroundImage is present without a working saver.
-        await expect(parseAppearancePresetImport(exportedExact)).rejects.toThrow()
-        await expect(parseAppearancePresetImport(exportedExact, async () => '')).rejects.toThrow()
-
-        // Canceled downloadFile returns null so no false success toast is shown.
         runtimeMocks.downloadFile.mockResolvedValueOnce(false)
         await expect(downloadAppearancePreset(db, 0)).resolves.toBeNull()
 
         runtimeMocks.downloadFile.mockResolvedValueOnce(true)
         await expect(downloadAppearancePreset(db, 0)).resolves.toBe('Default')
+    })
+
+    it('rejects oversized or unsavable background images on import with typed error codes and maps messages', async () => {
+        const db = makeDb({ customBackground: 'assets/exact.png' })
+        const smallLimit = 16
+        const exactLimit = new Uint8Array(smallLimit)
+        exactLimit.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        const exportedExact = await serializeAppearancePresetForExport(db.appearancePresets[0], async () => exactLimit, {
+            maxBackgroundBytes: smallLimit,
+        })
+        const restoredExact = await parseAppearancePresetImport(
+            exportedExact,
+            async (bytes) => {
+                expect(bytes.byteLength).toBe(smallLimit)
+                return 'assets/exact.png'
+            },
+            { maxBackgroundBytes: smallLimit },
+        )
+        expect(restoredExact.customBackground).toBe('assets/exact.png')
+
+        await expect(
+            parseAppearancePresetImport(exportedExact, async () => 'assets/x.png', {
+                maxBackgroundBytes: smallLimit - 1,
+            }),
+        ).rejects.toMatchObject({ code: 'background-too-large' })
+        await expect(parseAppearancePresetImport(exportedExact)).rejects.toMatchObject({
+            code: 'background-save-failed',
+        })
+        await expect(parseAppearancePresetImport(exportedExact, async () => '')).rejects.toMatchObject({
+            code: 'background-save-failed',
+        })
+        await expect(
+            parseAppearancePresetImport(exportedExact, async () => {
+                throw new Error('disk full')
+            }),
+        ).rejects.toBeInstanceOf(AppearancePresetImportError)
+        await expect(parseAppearancePresetImport('{not-json')).rejects.toMatchObject({ code: 'invalid-file' })
+    })
+
+    it('rolls back in-memory preset state and runtime effects when persistence commit fails, and re-reads live db after async import', async () => {
+        const db = makeDb({ theme: 'waifu', customCSS: '.original {}', radiusScale: 0.75, animationSpeed: 0.4, sideBarSize: 0 })
+        addAppearancePreset(db, 'Second')
+        db.appearancePresets[1].theme = 'aurora'
+        db.appearancePresets[1].customCSS = '.second {}'
+        db.appearancePresets[1].radiusScale = 1.5
+        db.appearancePresets[1].animationSpeed = 0.1
+        db.appearancePresets[1].sideBarSize = 3
+
+        await expect(
+            commitAppearancePresetMutation(
+                db,
+                'appearance-preset-select',
+                () => selectAppearancePreset(db, 1),
+                async () => {
+                    throw new Error('commit failed')
+                },
+            ),
+        ).rejects.toThrow('commit failed')
+
+        expect(db.appearancePresetId).toBe(0)
+        expect(db.theme).toBe('waifu')
+        expect(db.customCSS).toBe('.original {}')
+        expect(document.documentElement.style.getPropertyValue('--risu-radius-scale')).toBe('0.75')
+        expect(document.documentElement.style.getPropertyValue('--risu-animation-speed')).toBe('0.4s')
+        expect(document.documentElement.style.getPropertyValue('--sidebar-size')).toBe('24rem')
+        expect(get(sideBarSize)).toBe(0)
+
+        // Tracking identity state must also roll back to preset 0 so subsequent edits flush into First, not Second.
+        db.customCSS = '.edited-after-rollback {}'
+        flushActiveAppearancePreset(db)
+        expect(db.appearancePresets[0].customCSS).toBe('.edited-after-rollback {}')
+        expect(db.appearancePresets[1].customCSS).toBe('.second {}')
+
+        // Re-reads live database after awaiting file selection so a replaced DB receives the import.
+        let liveDb = makeDb({ customCSS: '.stale-db {}' })
+        const replacementDb = makeDb({ customCSS: '.fresh-db {}' })
+        const payload = await serializeAppearancePresetForExport(
+            createAppearancePreset('Imported Live', { customCSS: '.imported {}' }),
+        )
+        runtimeMocks.selectSingleFile.mockImplementationOnce(async () => {
+            liveDb = replacementDb
+            runtimeMocks.currentDb = replacementDb
+            return { name: 'preset.json', data: new TextEncoder().encode(payload) }
+        })
+        const imported = await importAppearancePresetFile(
+            () => liveDb,
+            async () => undefined,
+        )
+        expect(imported?.name).toBe('Imported Live')
+        expect(replacementDb.appearancePresets.map((p) => p.name)).toContain('Imported Live')
     })
 })

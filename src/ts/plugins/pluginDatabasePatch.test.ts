@@ -217,22 +217,35 @@ describe('patchDatabase on the persistent store', () => {
         await patch(replace(['maxContext'], 1111), replace(['personas'], [...getDatabase().personas, { id: 'second', name: 'Second' }]))
         await runtime.commitPersistentUnitIntent('add-preset', [
             unit(['exists', 'preset', 'other'], true), unit(['preset', 'other', 'name'], 'Other'), unit(['preset', 'other', 'maxContext'], 2222),
+            unit(['exists', 'appearance-preset', 'ap-a'], true), unit(['appearance-preset', 'ap-a', 'name'], 'Alpha'), unit(['appearance-preset', 'ap-a', 'customCSS'], '.a {}'),
+            unit(['exists', 'appearance-preset', 'ap-b'], true), unit(['appearance-preset', 'ap-b', 'name'], 'Beta'), unit(['appearance-preset', 'ap-b', 'customCSS'], '.b {}'),
+            unit(['order', 'appearancePresets'], ['ap-a', 'ap-b']), unit(['root', 'appearancePresetId'], 'ap-a'),
         ])
+        await patch(replace(['customCSS'], '.a-local {}'))
 
         saveDuringNext(unit(['root', 'botPresetsId'], 'other'), unit(['order', 'personas'], ['second', 'persona']),
+            unit(['order', 'appearancePresets'], ['ap-b', 'ap-a']), unit(['root', 'appearancePresetId'], 'ap-b'),
             unit(['root', 'doNotChangeSeperateModels'], true), unit(['preset-protected', 'seperateModels'], { memory: 'apart' }))
         await expect(patch(test(['maxContext'], 1111), replace(['maxContext'], 3333))).rejects.toThrow('test failed at "maxContext"')
         await expect(patch(test(['selectedPersona'], 0), replace(['selectedPersona'], 1))).rejects.toThrow('test failed at "selectedPersona"')
+        await expect(patch(test(['customCSS'], '.a-local {}'), replace(['customCSS'], '.stale {}'))).rejects.toThrow('test failed at "customCSS"')
         const contexts = async () => (await saved()).botPresets.map(({ id, maxContext }) => [id, maxContext])
         expect(await contexts()).toEqual([['preset', 1111], ['other', 2222]])
 
         await patch(
             test(['maxContext'], 2222), replace(['maxContext'], 3333), test(['selectedPersona'], 1), replace(['selectedPersona'], 0),
+            test(['customCSS'], '.b {}'), replace(['customCSS'], '.b-mine {}'),
             test(['seperateModels', 'memory'], 'apart'), replace(['seperateModels', 'memory'], 'mine'),
         )
         expect(await contexts()).toEqual([['preset', 1111], ['other', 3333]])
-        const { personas, selectedPersona, protectedPresetValues } = await saved()
+        const { personas, selectedPersona, appearancePresets, appearancePresetId, customCSS, protectedPresetValues } = await saved()
         expect(personas[selectedPersona].id).toBe('second')
+        expect(appearancePresetId).toBe(0)
+        expect(customCSS).toBe('.b-mine {}')
+        expect(appearancePresets.map(({ id, customCSS: css }) => ({ id, customCSS: css }))).toEqual([
+            { id: 'ap-b', customCSS: '.b-mine {}' },
+            { id: 'ap-a', customCSS: '.a-local {}' },
+        ])
         expect(protectedPresetValues).toEqual({ seperateModels: { memory: 'mine' } })
     })
 
@@ -368,6 +381,58 @@ describe('patchDatabase on the persistent store', () => {
         await patch(replace(['personas'], [second, persona]))
         const after = await saved()
         expect(after.personas[after.selectedPersona].id).toBe('persona')
+    })
+
+    it('writes customCSS to the surviving appearance preset or root when another writer deletes presets', async () => {
+        const { patch, runtime, saved, store } = await openLibrary()
+        const set = (key: string[], value: unknown) => ({ key: JSON.stringify(key), type: 'set' as const, value })
+        const del = (key: string[]) => ({ key: JSON.stringify(key), type: 'delete' as const })
+        await runtime.commitPersistentUnitIntent('seed-appearance-presets', [
+            set(['exists', 'appearance-preset', 'ap-a'], true), set(['appearance-preset', 'ap-a', 'name'], 'Alpha'), set(['appearance-preset', 'ap-a', 'customCSS'], '.a {}'),
+            set(['exists', 'appearance-preset', 'ap-b'], true), set(['appearance-preset', 'ap-b', 'name'], 'Beta'), set(['appearance-preset', 'ap-b', 'customCSS'], '.b {}'),
+            set(['order', 'appearancePresets'], ['ap-a', 'ap-b']), set(['root', 'appearancePresetId'], 'ap-a'),
+        ])
+
+        // Another writer only reorders the list (moving selected ap-a off index 0) without changing root.appearancePresetId.
+        await store.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [set(['order', 'appearancePresets'], ['ap-b', 'ap-a'])],
+        })
+        await patch(test(['customCSS'], '.a {}'), replace(['customCSS'], '.a-after-reorder {}'))
+        expect((await saved()).appearancePresets.map(({ id, customCSS }) => ({ id, customCSS }))).toEqual([
+            { id: 'ap-b', customCSS: '.b {}' },
+            { id: 'ap-a', customCSS: '.a-after-reorder {}' },
+        ])
+
+        // Another writer deletes the selected preset (ap-a) while root.appearancePresetId still names ap-a.
+        await store.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [del(['exists', 'appearance-preset', 'ap-a']), set(['order', 'appearancePresets'], ['ap-b'])],
+        })
+        await patch(test(['customCSS'], '.b {}'), replace(['customCSS'], '.b-after-delete {}'))
+        expect((await saved()).appearancePresets.map(({ id, customCSS }) => ({ id, customCSS }))).toEqual([
+            { id: 'ap-b', customCSS: '.b-after-delete {}' },
+        ])
+
+        // Another writer points root.appearancePresetId to a deleted ID while ap-b still survives.
+        await store.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [set(['root', 'appearancePresetId'], 'ap-gone')],
+        })
+        await patch(test(['customCSS'], '.b-after-delete {}'), replace(['customCSS'], '.b-after-dangling-id {}'))
+        expect((await saved()).appearancePresets.map(({ id, customCSS }) => ({ id, customCSS }))).toEqual([
+            { id: 'ap-b', customCSS: '.b-after-dangling-id {}' },
+        ])
+
+        // Another writer empties the appearance preset list completely.
+        await store.commit({
+            expectedRevision: runtime.revision,
+            unitMutations: [del(['exists', 'appearance-preset', 'ap-b']), set(['order', 'appearancePresets'], [])],
+        })
+        await patch(replace(['customCSS'], '.root-after-empty {}'))
+        const afterEmpty = await saved()
+        expect(afterEmpty.appearancePresets).toEqual([])
+        expect(afterEmpty.customCSS).toBe('.root-after-empty {}')
     })
 
     it.each((['setDatabase', 'setDatabaseLite', 'patchDatabase'] as const).flatMap((method) => [

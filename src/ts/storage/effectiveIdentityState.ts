@@ -6,6 +6,7 @@ import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
 import type { SelectionElsewhere } from './persistentIdentityHooks'
+import { APPEARANCE_PRESET_FIELD_SET, getTrackedAppearancePresetId, prepareImportedAppearanceState } from '../gui/appearancePresets'
 
 export const presetMirrorMap = Object.fromEntries([
     ...('apiType localNetworkMode localNetworkTimeoutSec mainPrompt jailbreak globalNote temperature maxContext maxResponse frequencyPenalty PresensePenalty formatingOrder aiModel subModel currentPluginProvider textgenWebUIStreamURL textgenWebUIBlockingURL forceReplaceUrl promptPreprocess bias koboldURL proxyKey ooba ainconfig proxyRequestModel openrouterRequestModel openrouterRequestModelName promptTemplate NAIadventure NAIappendName localStopStrings autoSuggestPrompt autoSuggestPrefix autoSuggestClean customProxyRequestModel reverseProxyOobaArgs top_p promptSettings repetition_penalty min_p top_a openrouterProvider useInstructPrompt customPromptTemplateToggle templateDefaultVariables moduleIntergration top_k instructChatTemplate JinjaTemplate jsonSchemaEnabled jsonSchema strictJsonSchema extractJson namedMessageRole messageNameTemplate seperateParametersEnabled seperateParameters customAPIFormat systemContentReplacement systemRoleReplacement customFlags enableCustomFlags thinkingTokens thinkingType deepseekThinkingType adaptiveThinkingEffort deepseekReasoningEffort outputImageModal seperateModelsForAxModels seperateModels modelTools fallbackModels fallbackWhenBlankResponse verbosity dynamicOutput').split(' ').map(key => [key, key]),
@@ -391,6 +392,7 @@ export function prepareImportedIdentityState(db: Database): void {
         db.protectedPresetValues[key as ProtectedPresetField] = clone(root(db)[key])
     }
     states.delete(db)
+    prepareImportedAppearanceState(db)
 }
 
 type UnitIntent = { key: string; type: 'set'; value: unknown } | { key: string; type: 'delete' }
@@ -430,10 +432,32 @@ export function translateRootUnitIntents(db: Database, mutations: readonly UnitI
                 // The index counts in the list that the same write stores.
                 const order = rootIntents.get(JSON.stringify(['order', presets ? 'presets' : 'personas']))
                 const id = (order?.type === 'set' ? (order.value as string[])[mutation.value] : undefined)
-                    ?? (!presets && elsewhere?.personaIds ? elsewhere.personaIds[mutation.value] : (presets ? db.botPresets : db.personas)[mutation.value]?.id)
+                    ?? (!presets && elsewhere?.personaIds ? elsewhere.personaIds[mutation.value]
+                        : (presets ? db.botPresets : db.personas)[mutation.value]?.id)
                 if (!id) throw new Error('Selected record was not found')
                 result.push({ ...mutation, value: id })
             } else result.push(mutation)
+            continue
+        }
+        if (APPEARANCE_PRESET_FIELD_SET.has(field)) {
+            const availableIds = (elsewhere?.appearancePresetIds ?? db.appearancePresets?.map((preset) => preset?.id) ?? [])
+                .filter((id): id is string => typeof id === 'string' && id.length > 0)
+            let activeId: string | undefined
+            if (availableIds.length === 0) {
+                activeId = undefined
+            } else if (elsewhere?.appearancePresetId && availableIds.includes(elsewhere.appearancePresetId)) {
+                activeId = elsewhere.appearancePresetId
+            } else {
+                const currentId = getTrackedAppearancePresetId(db)
+                activeId = currentId && availableIds.includes(currentId) ? currentId : availableIds[0]
+            }
+            if (activeId) {
+                const presetKey = JSON.stringify(['appearance-preset', activeId, field])
+                if (!rootIntents.has(presetKey)) {
+                    result.push({ ...mutation, key: presetKey })
+                }
+            }
+            result.push(mutation)
             continue
         }
         if (Object.hasOwn(presetMirrorMap, field)) {
