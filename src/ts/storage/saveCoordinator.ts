@@ -939,8 +939,8 @@ function rootSaveOperation(commit: RootSaveUnits): StoreOperation | null {
         if (kind === 'persona' || ((kind === 'exists' || kind === 'order') && (scope === 'persona' || scope === 'personas'))) scopes.add('personas')
         else if (kind === 'record' || kind === 'exists' || kind === 'order') {
             if (scope === 'modules' || scope === 'plugins') scopes.add(scope)
-            else if (scope === 'loadouts' || scope === 'customModels') scopes.add('settings')
-        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected') scopes.add('settings')
+            else if (scope === 'loadouts' || scope === 'customModels' || scope === 'appearance-preset' || scope === 'appearancePresets') scopes.add('settings')
+        } else if (kind === 'toggle' || kind === 'variable' || kind === 'preset-protected' || kind === 'appearance-preset') scopes.add('settings')
     }
     return scopes.has('modules') ? 'module-save' : scopes.has('plugins') ? 'plugin-save'
         : scopes.has('personas') ? 'persona-save' : scopes.has('settings') ? 'settings-save' : null

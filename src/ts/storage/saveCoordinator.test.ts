@@ -1,4 +1,5 @@
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
+import { createAppearancePreset } from '../gui/appearancePresets'
 import { describe, expect, it, vi } from 'vitest'
 import { createPersistentStoreHarness } from '../../../tests/support/persistentStoreHarness'
 import type { Chat, Database, character } from './database.svelte'
@@ -777,6 +778,7 @@ describe('SaveCoordinator', () => {
 
     it('commits only changed root and complete selected-character fields', async () => {
         const database = makeDatabase()
+        database.appearancePresets = [createAppearancePreset('First'), createAppearancePreset('Second')]
         database.characters[0].chats = [
             { id: 'one', name: 'One', message: [], localLore: [], note: '' },
             { id: 'two', name: 'Two', message: [], localLore: [], note: '' },
@@ -834,11 +836,16 @@ describe('SaveCoordinator', () => {
         database.personas = [{ id: 'persona-a', name: 'Persona' }] as Database['personas']
         coordinator.markPersistentDataDirty(1)
         await coordinator.flushPendingData('persona')
+        database.appearancePresets[1].name = 'Renamed'
+        await coordinator.flushPendingData('rename-appearance')
+        database.appearancePresets.reverse()
+        await coordinator.flushPendingData('reorder-appearance')
         // Background saves report by the root-level units they write; a character-only save reports none.
         const save = (operation: string, expected: number) => ['write-entry', 'write-outcome', 'settled']
             .map((phase, index) => ({ operation, phase, revision: index ? expected + 1 : expected }))
         await vi.waitFor(() => expect(phases()).toEqual([
             ...save('settings-save', 2), ...save('settings-save', 4), ...save('module-save', 5), ...save('persona-save', 6),
+            ...save('settings-save', 7), ...save('settings-save', 8),
         ]))
     })
 
