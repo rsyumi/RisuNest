@@ -127,6 +127,8 @@ type DiagnosticInvoke = (command: string, args: Record<string, unknown>) => Prom
 
 export type GenerationDiagnostics = ReturnType<typeof createGenerationDiagnostics>
 
+type LoadStage = 'startup' | 'character-image' | 'character-open' | 'chat-rows'
+
 export function createGenerationDiagnostics(options: {
     enabled: boolean
     invoke: DiagnosticInvoke
@@ -138,6 +140,9 @@ export function createGenerationDiagnostics(options: {
     let generationSequence = 0
     let operationSequence = 0
     let eventSequence = 0
+    const reportedLoads = new Set<LoadStage>()
+    let lastVisibilityChange = -1
+    let offscreen = false
     // Startup runs before the native handshake returns, so its operation events wait for it.
     let pendingOperations: Record<string, unknown>[] = []
     let started = false
@@ -189,7 +194,7 @@ export function createGenerationDiagnostics(options: {
     const send = (event: Record<string, unknown>) => {
         if (!active()) return
         if (documentSequence === null) {
-            if (event.kind === 'operation' && !handshakeUnavailable && pendingOperations.length < PENDING_OPERATION_EVENTS) {
+            if ((event.kind === 'operation' || event.kind === 'slow-load') && !handshakeUnavailable && pendingOperations.length < PENDING_OPERATION_EVENTS) {
                 pendingOperations.push(event)
             }
             if (started) void handshake()
@@ -241,7 +246,30 @@ export function createGenerationDiagnostics(options: {
             }
         },
         lifecycle(event: GenerationLifecycleEvent, trimLevel?: number): void {
+            if (event === 'stop' || event === 'background' || event === 'freeze') {
+                offscreen = true
+            } else if (offscreen && (event === 'start' || event === 'active' || event === 'resume')) {
+                offscreen = false
+                lastVisibilityChange = now()
+            }
             send({ kind: 'lifecycle', event, ...(trimLevel === undefined ? {} : { trimLevel }) })
+        },
+        loadFinished(stage: LoadStage, start: number, timing?: { boot: [number, number, number, number] } | { sourceReady: number }): void {
+            if (!active() || offscreen || start <= lastVisibilityChange || reportedLoads.has(stage)) return
+            const durationMs = Math.round(now() - start)
+            if (durationMs < (stage === 'startup' ? 3000 : 1000)) return
+            reportedLoads.add(stage)
+            const boot = timing && 'boot' in timing ? timing.boot : undefined
+            send({
+                kind: 'slow-load', stage, durationMs,
+                ...(timing && 'sourceReady' in timing && { sourceMs: Math.round(timing.sourceReady - start) }),
+                ...(boot && {
+                    localDataMs: Math.round(boot[0] - start),
+                    accountMs: Math.round(boot[1] - boot[0]),
+                    servicesMs: Math.round(boot[2] - boot[1]),
+                    pluginsMs: Math.round(boot[3] - boot[2]),
+                }),
+            })
         },
         /** Native code keeps the latest phase for exit reports and writes failures to the log. */
         storeOperation(operation: StoreOperation): StoreOperationTrace {
