@@ -5879,11 +5879,32 @@ export class SaveCoordinator {
         return result
     }
 
+    // Receiving a deletion adopts the fallback locally without echoing a selection. A later
+    // reorder could change that fallback on reload. Check the stored ID again on each retry.
+    private async preserveAppearanceSelection(commit: WorkingSetCommit, selected: string): Promise<WorkingSetCommit> {
+        const { fields, orders } = await readRootSelection({
+            revision: commit.expectedRevision,
+            readRootSelection: selection => this.dependencies.store.readRootSelection(selection),
+        }, { fields: ['appearancePresetId'], orders: ['appearancePresets'] })
+        const ids = orders.appearancePresets ?? []
+        if (!ids.includes(selected) || (typeof fields.appearancePresetId === 'string' && ids.includes(fields.appearancePresetId))) return commit
+        return { ...commit, rootMutations: [...(commit.rootMutations ?? []), { type: 'set', key: 'appearancePresetId', value: selected }] }
+    }
+
     private async commitRoutine(input: WorkingSetCommit, replanWindowed = false): Promise<{ revision: DataRevision }> {
         const captured = canonicalClone(input)
         const replacedChange = replacedRecordChange(captured)
+        const selected = this.rootBaseline?.get('appearancePresetId')
+        const preserveSelection = typeof selected === 'string' && !captured.root
+            && captured.unitMutations?.some(unit => unit.key === '["order","appearancePresets"]' && unit.type === 'set'
+                && Array.isArray(unit.value) && unit.value.includes(selected))
+            && !captured.rootMutations?.some(mutation => mutation.key === 'appearancePresetId')
+            && !captured.unitMutations.some(unit => unit.key === '["root","appearancePresetId"]')
         while (true) {
-            try { return await this.commitAtRevision(captured) } catch (error) {
+            try {
+                const commit = preserveSelection ? await this.preserveAppearanceSelection(captured, selected) : captured
+                return await this.commitAtRevision(commit)
+            } catch (error) {
                 if (!(error instanceof RevisionConflictError)) throw error
                 if (error.actualRevision <= captured.expectedRevision) throw error
                 const complete = replanWindowed && this.dependencies.getCompleteGenerationOwner?.()

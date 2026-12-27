@@ -1,7 +1,7 @@
 import { createPluginStorageStore } from '../plugins/pluginStorageStore'
 import { setPluginStorageReloadHandler, PluginStorageObservation } from '../plugins/pluginStorageProtection'
 import {deriveEffectivePresetMirrors, deriveEffectivePersonaMirrors, deriveEffectiveToggleVariables, flushEffectivePresetEdits, flushEffectivePersonaEdits, flushEffectiveToggleEdits, presetMirrorMap, getExplicitGlobalChatVariables, translateRootUnitIntents} from './effectiveIdentityState'
-import {createAppearancePreset, deriveEffectiveAppearanceMirrors, flushActiveAppearancePreset} from '../gui/appearancePresets'
+import {createAppearancePreset, deriveEffectiveAppearanceMirrors, flushActiveAppearancePreset, moveAppearancePreset} from '../gui/appearancePresets'
 import { configurePersistentIdentityHooks } from './persistentIdentityHooks'
 import { describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
@@ -275,6 +275,30 @@ describe('LWW renderer save path', () => {
         commit.mockClear()
         await runtime.flushPendingDataLocally('after-remote-selected-deletion')
         expect(commit).not.toHaveBeenCalled()
+    })
+
+    it.each([false, true])('keeps the appearance selection across reorder and reload after remote deletion (another selection stored: %s)', async (concurrentSelection) => {
+        const { database, store, runtime, receive } = await identityRuntimeHarness({
+            appearancePresets: ['a', 'b', 'c'].map(id => createAppearancePreset(id, { id, customCSS: '.' + id + '{}' })),
+        })
+        await receive([{ key: '["root","appearancePresetId"]', type: 'set', value: 'b' }])
+        await receive([
+            { key: '["exists","appearance-preset","b"]', type: 'delete' },
+            { key: '["order","appearancePresets"]', type: 'set', value: ['a', 'c'] },
+        ])
+        expect(database.customCSS).toBe('.a{}')
+        if (concurrentSelection) {
+            await store.commit({ expectedRevision: runtime.revision, unitMutations: [
+                { key: '["root","appearancePresetId"]', type: 'set', value: 'c' },
+            ] })
+        }
+        moveAppearancePreset(database, 1, 0)
+        await runtime.flushPendingDataLocally('reorder-appearance')
+
+        const restored = await store.materializeDatabase()
+        deriveEffectiveAppearanceMirrors(restored)
+        expect(restored.appearancePresets.map(preset => preset.id)).toEqual(['c', 'a'])
+        expect(restored.customCSS).toBe(concurrentSelection ? '.c{}' : '.a{}')
     })
 
     it('commits appearance preset edits per field with UUID selection, preserves concurrent edits across reorder, and notifies active display updates', async () => {

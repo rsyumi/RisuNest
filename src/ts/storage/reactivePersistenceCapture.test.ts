@@ -539,8 +539,11 @@ async function runEntryBaselineDifferential(seed: number, mode: DifferentialMode
         oracle = acknowledgeOracle(oracle!, observed!, participating)
         return { revision: request.expectedRevision + 1 }
     })
-    const coordinator = new SaveCoordinator({
-        store: createStoreStub({ commit, replaceFromDatabase: vi.fn() }),
+    const coordinator: SaveCoordinator = new SaveCoordinator({
+        store: createStoreStub({
+            commit, replaceFromDatabase: vi.fn(),
+            readRootSelection: async selection => projectRootSelection(JSON.parse(oracle!), coordinator.revision, selection),
+        }),
         canonicalCapture,
         captureRoot: () => differentialRoot(state.database) as never,
         beforeCapture: () => { observed = canonicalJson(differentialRoot(state.database)) },
