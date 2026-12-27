@@ -5,7 +5,10 @@ import { createRawSnippet, tick, type ComponentProps } from 'svelte'
 import { createClassComponent } from 'svelte/legacy'
 
 import SidebarAvatar from './SidebarAvatar.svelte'
+import { generationDiagnostics } from 'src/ts/generationDiagnostics'
 import { RepresentativeImageList, readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePriority'
+
+vi.hoisted(() => { vi.stubGlobal('__TAURI_INTERNALS__', {}) })
 
 vi.mock('src/ts/gui/tooltip', () => ({
     tooltipRight: () => ({}),
@@ -83,6 +86,32 @@ afterEach(() => {
 })
 
 describe('SidebarAvatar lazy sources', () => {
+    it('includes both source resolution and the image load in a single slow avatar event', async () => {
+        const loads: unknown[] = []
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            invoke: async (command: string, { event }: { event: { kind: string } }) => {
+                if (command === 'native_generation_diagnostic' && event.kind === 'slow-load') loads.push(event)
+                return 1
+            },
+        })
+        generationDiagnostics.startDocument()
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+        try {
+            const source = deferred<string>()
+            const { target } = renderAvatar({ src: source.promise, imageReference: 'assets/synthetic' })
+            await tick()
+            clock.mockReturnValue(250)
+            source.resolve('/avatar.png')
+            await tick()
+            expect(loads).toEqual([])
+            clock.mockReturnValue(1600)
+            target.querySelector('img')!.dispatchEvent(new Event('load'))
+            expect(loads).toEqual([expect.objectContaining({ stage: 'character-image', sourceMs: 150, durationMs: 1500 })])
+        } finally {
+            clock.mockRestore()
+        }
+    })
+
     it('updates actual image priority as a mounted avatar enters and leaves view', async () => {
         vi.stubGlobal('IntersectionObserver', TestIntersectionObserver)
         const list = new RepresentativeImageList()

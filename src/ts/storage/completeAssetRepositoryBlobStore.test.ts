@@ -130,7 +130,13 @@ describe('complete AssetRepository BlobStore facade', () => {
         const results = await facade.statMany!(keys)
         expect(results.slice(0, 5).map(result => result?.size ?? null)).toEqual([4, 4, null, null, null])
         expect(results.slice(5).every(result => result === null)).toBe(true)
+        for (const alias of aliases) alias.mime = 'image/webp'
+        const images = await Promise.all([...keys.slice(0, 5).reverse(), keys[0]].map(key => facade.resolveImageSource!(key)))
+        expect(images.map(image => image?.contentHash ?? null)).toEqual([null, null, null, inlayHash, assetHash, assetHash])
         aliases[0].size = 5
+        const [corrupt, healthy] = await Promise.allSettled(keys.slice(0, 2).map(key => facade.resolveImageSource!(key)))
+        expect(corrupt).toMatchObject({ status: 'rejected', reason: new Error('Image asset size mismatch') })
+        expect(healthy).toMatchObject({ status: 'fulfilled', value: { contentHash: inlayHash } })
         const mismatch = facade.statMany!([aliases[0].key])
         await expect(mismatch).rejects.toBeInstanceOf(AssetAliasSizeMismatchError)
         await expect(mismatch).rejects.toMatchObject({ key: aliases[0].key })

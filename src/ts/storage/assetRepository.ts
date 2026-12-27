@@ -368,10 +368,74 @@ async function readValidatedAlias(
     return versioned
 }
 
+function isImageAlias(alias: AssetAlias): boolean {
+    return alias.kind === 'inlay' ? alias.inlayType === 'image' : inferBlobMime(alias.mime, alias.ext).startsWith('image/')
+}
+
+async function readAssetPage(
+    options: CompleteAssetRepositoryBlobStoreOptions,
+    kind: AssetAliasKind,
+    page: string[],
+    imagesOnly = false,
+) {
+    const records = (await options.store.readAssetAliasesByKeys!(kind, page)).value
+    const requested = new Set(page)
+    for (const alias of records) {
+        validateAssetAlias(alias)
+        if (alias.kind !== kind || !requested.delete(alias.key)) throw new Error('Asset batch identity mismatch')
+    }
+    const aliases = imagesOnly ? records.filter(isImageAlias) : records
+    const hashes = [...new Set(aliases.flatMap(alias => alias.objectHash ? [alias.objectHash] : []))]
+    const sizes = options.cas.statObjects
+        ? await options.cas.statObjects(hashes)
+        : await Promise.all(hashes.map(hash => options.cas.statObject(hash)))
+    if (sizes.length !== hashes.length) throw new Error('Asset batch size response mismatch')
+    const known = new Map(hashes.map((hash, index) => [hash, sizes[index]]))
+    if (options.remote) {
+        const remoteHashes = hashes.filter(hash => known.get(hash) === null)
+        const remoteSizes = options.remote.statObjects
+            ? await options.remote.statObjects(remoteHashes)
+            : await Promise.all(remoteHashes.map(hash => options.remote!.statObject(hash)))
+        if (remoteSizes.length !== remoteHashes.length) throw new Error('Remote asset batch size response mismatch')
+        remoteHashes.forEach((hash, index) => known.set(hash, remoteSizes[index]))
+    }
+    return new Map(aliases.map(alias => [alias.key, { alias, size: alias.objectHash ? known.get(alias.objectHash) : null }]))
+}
+
+// Resolve images appearing together in one viewport update without holding a
+// cache across writes. A failed batch must not hide unrelated images.
+function createImageLookup(options: CompleteAssetRepositoryBlobStoreOptions) {
+    async function single(identity: AssetAliasIdentity) {
+        const alias = (await readValidatedAlias(options.store, identity))?.value
+        if (!alias?.objectHash || !isImageAlias(alias)) return
+        const size = await options.cas.statObject(alias.objectHash) ?? await options.remote?.statObject(alias.objectHash) ?? null
+        return { alias, size }
+    }
+    let pending: { keys: Set<string>, result: ReturnType<typeof readAssetPage> } | undefined
+    return async (identity: AssetAliasIdentity) => {
+        if (identity.kind !== 'asset' || !options.store.readAssetAliasesByKeys) return single(identity)
+        if (!pending || pending.keys.size >= 64) {
+            const keys = new Set<string>()
+            const result = Promise.resolve().then(() => {
+                if (pending?.keys === keys) pending = undefined
+                return readAssetPage(options, 'asset', [...keys], true)
+            })
+            pending = { keys, result }
+        }
+        pending.keys.add(identity.key)
+        try {
+            return (await pending.result).get(identity.key)
+        } catch {
+            return single(identity)
+        }
+    }
+}
+
 export function createCompleteTypedAssetRepository(
     options: CompleteAssetRepositoryBlobStoreOptions,
 ): CompleteTypedAssetRepository {
     const pageSize = options.listPageSize ?? 512
+    const lookupImage = createImageLookup(options)
     if (!Number.isSafeInteger(pageSize) || pageSize <= 0) {
         throw new RangeError('Asset alias list page size must be a positive safe integer')
     }
@@ -592,13 +656,11 @@ export function createCompleteTypedAssetRepository(
         },
         async resolveImageSource(identity) {
             validateAssetAliasIdentity(identity)
-            const versioned = await readValidatedAlias(options.store, identity)
-            const alias = versioned?.value
+            const result = await lookupImage(identity)
+            const alias = result?.alias
             if (!alias?.objectHash) return null
-            const isImage = alias.kind === 'inlay' ? alias.inlayType === 'image' : inferBlobMime(alias.mime, alias.ext).startsWith('image/')
-            if (!isImage) return null
-            const size = await options.cas.statObject(alias.objectHash) ?? await options.remote?.statObject(alias.objectHash) ?? null
-            if (size === null) return null
+            const size = result?.size
+            if (size == null) return null
             if (size !== alias.size) throw new Error('Image asset size mismatch')
             const url = await options.objectUrls.resolveObjectUrl({ contentHash: alias.objectHash, mime: inferBlobMime(alias.mime, alias.ext), size })
             if (!url) return null
@@ -710,28 +772,7 @@ export function createCompleteAssetRepositoryBlobStore(
                 const selected = identities.filter(identity => identity.kind === kind).map(identity => identity.key)
                 for (let start = 0; start < selected.length; start += 512) {
                     const page = selected.slice(start, start + 512)
-                    const aliases = (await options.store.readAssetAliasesByKeys(kind, page)).value
-                    const requested = new Set(page)
-                    for (const alias of aliases) {
-                        validateAssetAlias(alias)
-                        if (alias.kind !== kind || !requested.has(alias.key)) throw new Error('Asset batch identity mismatch')
-                    }
-                    const hashes = [...new Set(aliases.flatMap(alias => alias.objectHash ? [alias.objectHash] : []))]
-                    const sizes = options.cas.statObjects
-                        ? await options.cas.statObjects(hashes)
-                        : await Promise.all(hashes.map(hash => options.cas.statObject(hash)))
-                    if (sizes.length !== hashes.length) throw new Error('Asset batch size response mismatch')
-                    const known = new Map(hashes.map((hash, index) => [hash, sizes[index]]))
-                    if (options.remote) {
-                        const remoteHashes = hashes.filter(hash => known.get(hash) === null)
-                        const remoteSizes = options.remote.statObjects
-                            ? await options.remote.statObjects(remoteHashes)
-                            : await Promise.all(remoteHashes.map(hash => options.remote!.statObject(hash)))
-                        if (remoteSizes.length !== remoteHashes.length) throw new Error('Remote asset batch size response mismatch')
-                        remoteHashes.forEach((hash, index) => known.set(hash, remoteSizes[index]))
-                    }
-                    for (const alias of aliases) {
-                        const size = alias.objectHash ? known.get(alias.objectHash) : null
+                    for (const { alias, size } of (await readAssetPage(options, kind, page)).values()) {
                         if (size == null) continue
                         if (size !== alias.size) throw new AssetAliasSizeMismatchError(alias.key)
                         found.set(alias.key, aliasBlobMetadata(alias))

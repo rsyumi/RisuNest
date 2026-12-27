@@ -6,6 +6,7 @@
     import { get } from 'svelte/store'
     import Chat from './Chat.svelte'
     import { chatScreenState } from 'src/ts/ui/chatScreenState.svelte'
+    import { generationDiagnostics } from 'src/ts/generationDiagnostics'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import ChatConversationStart from './ChatConversationStart.svelte'
     import { chatWindowLayerContext } from './ChatWindowLayer.svelte'
@@ -223,6 +224,7 @@
     let destroyed = false
     const chatView = chatViewEvents.createReporter()
     let hasMountedUsableRow = false
+    let rowsStartedAt: number | null = null
     let initialRowsLoading = $state(false)
     let initialRowsLoadFailed = $state(false)
     let parserProjectionLoadFailed = $state(false)
@@ -497,6 +499,7 @@
         playingMedia = new Map()
         sourceHandoffRuntimeKeys = new Set()
         hasMountedUsableRow = false
+        rowsStartedAt = currentMessageCount() > 0 ? performance.now() : null
         initialRowsLoading = false
         initialRowsLoadFailed = false
         parserProjectionLoadFailed = false
@@ -1925,6 +1928,10 @@
             else releaseRowReservations([element])
         }
         if (element && !element.dataset.chatConversationStartSignature) {
+            if (rowsStartedAt !== null) {
+                generationDiagnostics.loadFinished('chat-rows', rowsStartedAt)
+                rowsStartedAt = null
+            }
             hasMountedUsableRow = true
             initialRowsLoading = false
             initialRowsLoadFailed = false

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from './platform'
+import { isTauri, isTauriAndroid } from './platform'
+import { isPageHidden, subscribePageVisibility } from './pageVisibility'
 
 export type GenerationDiagnosticPhase =
     | 'send-admitted' | 'history-materialization' | 'prompt-preparation'
@@ -127,6 +128,8 @@ type DiagnosticInvoke = (command: string, args: Record<string, unknown>) => Prom
 
 export type GenerationDiagnostics = ReturnType<typeof createGenerationDiagnostics>
 
+type LoadStage = 'startup' | 'character-image' | 'character-open' | 'chat-rows'
+
 export function createGenerationDiagnostics(options: {
     enabled: boolean
     invoke: DiagnosticInvoke
@@ -138,6 +141,11 @@ export function createGenerationDiagnostics(options: {
     let generationSequence = 0
     let operationSequence = 0
     let eventSequence = 0
+    const reportedLoads = new Set<LoadStage>()
+    let lastInterruption = -1
+    let pageHidden = false
+    let background = false
+    let frozen = false
     // Startup runs before the native handshake returns, so its operation events wait for it.
     let pendingOperations: Record<string, unknown>[] = []
     let started = false
@@ -189,7 +197,7 @@ export function createGenerationDiagnostics(options: {
     const send = (event: Record<string, unknown>) => {
         if (!active()) return
         if (documentSequence === null) {
-            if (event.kind === 'operation' && !handshakeUnavailable && pendingOperations.length < PENDING_OPERATION_EVENTS) {
+            if ((event.kind === 'operation' || event.kind === 'slow-load') && !handshakeUnavailable && pendingOperations.length < PENDING_OPERATION_EVENTS) {
                 pendingOperations.push(event)
             }
             if (started) void handshake()
@@ -207,6 +215,16 @@ export function createGenerationDiagnostics(options: {
         startDocument(): void {
             if (!active() || started) return
             started = true
+            if (options.signal && typeof document !== 'undefined') {
+                pageHidden = isPageHidden()
+                const unsubscribe = subscribePageVisibility(() => {
+                    const hidden = isPageHidden()
+                    if (pageHidden === hidden) return
+                    pageHidden = hidden
+                    lastInterruption = now()
+                })
+                options.signal.addEventListener('abort', unsubscribe, { once: true })
+            }
             void handshake()
         },
         generation(): GenerationDiagnosticTrace {
@@ -241,7 +259,38 @@ export function createGenerationDiagnostics(options: {
             }
         },
         lifecycle(event: GenerationLifecycleEvent, trimLevel?: number): void {
+            // A desktop session-end flush has no matching start if logout is cancelled.
+            if (event === 'stop' && !isTauriAndroid) {
+                lastInterruption = now()
+            } else if (event === 'stop' || event === 'background') {
+                background = true
+            } else if (background && (event === 'start' || event === 'active')) {
+                background = false
+                lastInterruption = now()
+            } else if (event === 'freeze') {
+                frozen = true
+            } else if (frozen && event === 'resume') {
+                frozen = false
+                lastInterruption = now()
+            }
             send({ kind: 'lifecycle', event, ...(trimLevel === undefined ? {} : { trimLevel }) })
+        },
+        loadFinished(stage: LoadStage, start: number, timing?: { boot: [number, number, number, number] } | { sourceReady: number }): void {
+            if (!active() || pageHidden || background || frozen || start <= lastInterruption || reportedLoads.has(stage)) return
+            const durationMs = Math.round(now() - start)
+            if (durationMs < (stage === 'startup' ? 3000 : 1000)) return
+            reportedLoads.add(stage)
+            const boot = timing && 'boot' in timing ? timing.boot : undefined
+            send({
+                kind: 'slow-load', stage, durationMs,
+                ...(timing && 'sourceReady' in timing && { sourceMs: Math.round(timing.sourceReady - start) }),
+                ...(boot && {
+                    localDataMs: Math.round(boot[0] - start),
+                    accountMs: Math.round(boot[1] - boot[0]),
+                    servicesMs: Math.round(boot[2] - boot[1]),
+                    pluginsMs: Math.round(boot[3] - boot[2]),
+                }),
+            })
         },
         /** Native code keeps the latest phase for exit reports and writes failures to the log. */
         storeOperation(operation: StoreOperation): StoreOperationTrace {

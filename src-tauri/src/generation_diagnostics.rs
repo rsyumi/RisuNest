@@ -57,12 +57,26 @@ codes!(StoreOperation { PresetAdd, PresetImport, PresetActivation, PresetDeletio
     CharacterImport, CharacterUpdate, CharacterTrash, CharacterRestore, CharacterDeletion,
     ModuleSave, PluginSave, PersonaSave, SettingsSave, Startup, FullRefresh, SyncApply });
 codes!(OperationPhase { Read, Preparation, WriteEntry, WriteOutcome, Projection, Settled });
+codes!(LoadStage { Startup, CharacterImage, CharacterOpen, ChatRows });
 codes!(OperationError { RevisionConflict, SnapshotReleased, Quota, Fenced, Cancelled, Busy, Validation, Store, Error });
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub(crate) enum Event {
     DocumentStart {},
+    SlowLoad {
+        document_sequence: u64, event_sequence: u64, stage: LoadStage, duration_ms: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_data_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        services_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plugins_ms: Option<u64>,
+    },
     Admission {
         document_sequence: u64, event_sequence: u64, generation_sequence: u64, intent: Intent,
         display_mode: DisplayMode, profile: Profile, history_limit_enabled: bool,
@@ -258,13 +272,13 @@ impl Diagnostics {
                 }
                 *document_sequence
             }
-            Event::Phase { document_sequence, .. } | Event::Persistence { document_sequence, .. }
+            Event::SlowLoad { document_sequence, .. } | Event::Phase { document_sequence, .. } | Event::Persistence { document_sequence, .. }
             | Event::Lifecycle { document_sequence, .. } | Event::ListenerPayload { document_sequence, .. }
             | Event::SyncRun { document_sequence, .. } | Event::Operation { document_sequence, .. } => *document_sequence,
         };
         if current == 0 || document != current { return Err("stale-diagnostic-document"); }
         let event_sequence = match &event {
-            Event::Admission { event_sequence, .. } | Event::Phase { event_sequence, .. }
+            Event::SlowLoad { event_sequence, .. } | Event::Admission { event_sequence, .. } | Event::Phase { event_sequence, .. }
             | Event::Persistence { event_sequence, .. } | Event::Lifecycle { event_sequence, .. }
             | Event::ListenerPayload { event_sequence, .. } | Event::SyncRun { event_sequence, .. }
             | Event::Operation { event_sequence, .. } => *event_sequence,
@@ -363,6 +377,7 @@ impl Diagnostics {
                 };
                 emit(sink, "error", context);
             }
+            Event::SlowLoad { .. } => emit(sink, "warn", event),
             Event::Operation { error: Some(_), .. } => {
                 let context = {
                     let slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
@@ -789,6 +804,16 @@ mod tests {
         }
         assert_eq!(sink.tail(None).len(), before);
         assert_eq!(sink.tail(Some(1))[0].message, "earlier failure");
+        state.record(serde_json::from_value(serde_json::json!({
+            "kind":"slow-load", "documentSequence":1, "eventSequence":1998, "stage":"startup",
+            "durationMs":4500, "localDataMs":2500, "accountMs":150, "servicesMs":800, "pluginsMs":700
+        })).unwrap(), &sink).unwrap();
+        assert_eq!(tail(&sink)["localDataMs"], 2500);
+        state.record(serde_json::from_value(serde_json::json!({
+            "kind":"slow-load", "documentSequence":1, "eventSequence":1999, "stage":"character-image",
+            "durationMs":2000, "sourceMs":150
+        })).unwrap(), &sink).unwrap();
+        assert_eq!(tail(&sink)["sourceMs"], 150);
         state.record(serde_json::from_value(serde_json::json!({
             "kind":"admission", "documentSequence":1, "eventSequence":2000, "generationSequence":1,
             "intent":"normal", "displayMode":"normal", "profile":"low-spec", "historyLimitEnabled":true,

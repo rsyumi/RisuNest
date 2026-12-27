@@ -2208,7 +2208,16 @@ export class ActiveWorkingSet {
         generation: number,
         options: CharacterActivationOptions,
     ): Promise<WindowedCharacterHydrationResult> {
-        const detail = await this.dependencies.store.readCharacter(id)
+        const readSummaries = (cursor?: string) => this.dependencies.store.queryConversations({
+            characterId: id,
+            order: 'configured',
+            limit: this.dependencies.conversationPageSize ?? 256,
+            cursor,
+        })
+        const [detail, firstPage] = await Promise.all([
+            this.dependencies.store.readCharacter(id),
+            readSummaries(),
+        ])
         if (!this.isCurrent(generation, revision, mutationGeneration))
             return null
         if (!this.canDirectlyActivateWindowed(options))
@@ -2230,12 +2239,7 @@ export class ActiveWorkingSet {
         let selectedSummary: ConversationSummary | undefined
         let cursor: string | undefined
         do {
-            const page = await this.dependencies.store.queryConversations({
-                characterId: id,
-                order: 'configured',
-                limit: this.dependencies.conversationPageSize ?? 100,
-                cursor,
-            })
+            const page = cursor === undefined ? firstPage : await readSummaries(cursor)
             if (!this.isCurrent(generation, revision, mutationGeneration))
                 return null
             if (!this.canDirectlyActivateWindowed(options))

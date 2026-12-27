@@ -78,13 +78,7 @@ export async function bootstrapPersistentDatabase(
                 pluginStorageMeta: _pluginStorageMeta,
                 ...storedRoot
             } = database
-            const root = await canonicalizePresetSelection(
-                dependencies.store,
-                revision,
-                storedRoot,
-            )
-            const projected = await projectScalableRevision(dependencies, root, revision)
-            return projected
+            return projectScalableRevision(dependencies, storedRoot, revision)
         }
         return { database, revision }
     }
@@ -99,22 +93,14 @@ export async function bootstrapPersistentDatabase(
     }
 
     const preparedRoot = await dependencies.prepareRoot(active.value)
-    const root = await canonicalizePresetSelection(
-        dependencies.store,
-        active.revision,
-        preparedRoot,
-    )
     trace?.phase('projection', active.revision)
-    return await projectScalableRevision(dependencies, root, active.revision)
+    return projectScalableRevision(dependencies, preparedRoot, active.revision)
 }
 
-async function canonicalizePresetSelection(
-    store: PersistentDataStore,
-    revision: DataRevision,
+function canonicalizePresetSelection(
+    catalog: PresetCatalog,
     root: PersistentRoot,
-): Promise<PersistentRoot> {
-    const catalog = await store.queryPresets()
-    assertRevision(revision, catalog.revision)
+): PersistentRoot {
     if (
         (typeof root.botPresetsId === 'number' && root.botPresetsId < 0) ||
         catalog.items.some((item) => typeof root.botPresetsId === 'string' ? item.id === root.botPresetsId : item.configuredIndex === root.botPresetsId)
@@ -135,25 +121,17 @@ async function projectScalableRevision(
     root: PersistentRoot,
     revision: DataRevision,
 ): Promise<{ database: Database; revision: DataRevision }> {
-    const currentRoot = root
-    const currentRevision = revision
-    const characters = await queryAllCharacterSummaries(
-        dependencies.store,
-        revision,
-        dependencies.catalogPageSize ?? BOOTSTRAP_CATALOG_PAGE_SIZE,
-    )
-    const presets = await readSelectedPreset(
-        dependencies.store,
-        currentRevision,
-        currentRoot.botPresetsId,
-    )
+    const [characters, presets] = await Promise.all([
+        queryAllCharacterSummaries(dependencies.store, revision, dependencies.catalogPageSize ?? BOOTSTRAP_CATALOG_PAGE_SIZE),
+        readSelectedPreset(dependencies.store, revision, root),
+    ])
     return {
-        revision: currentRevision,
+        revision,
         database: dependencies.projectScalableWorkingSet!({
-        root: currentRoot,
-        characters,
-        presetCatalog: presets.catalog,
-        activePreset: presets.active,
+            root: presets.root,
+            characters,
+            presetCatalog: presets.catalog,
+            activePreset: presets.active,
         }),
     }
 }
@@ -188,19 +166,23 @@ async function queryAllCharacterSummaries(
 async function readSelectedPreset(
     store: PersistentDataStore,
     revision: DataRevision,
-    configuredIndex: number | string,
+    prepared: PersistentRoot,
 ): Promise<{
+    root: PersistentRoot
     catalog: PresetCatalog
     active: ScalableBootstrapProjection['activePreset']
 }> {
     const catalog = await store.queryPresets()
     assertRevision(revision, catalog.revision)
+    const root = canonicalizePresetSelection(catalog, prepared)
+    const configuredIndex = root.botPresetsId
     const summary = catalog.items.find((item) => typeof configuredIndex === 'string' ? item.id === configuredIndex : item.configuredIndex === configuredIndex)
-    if (!summary) return { catalog, active: null }
+    if (!summary) return { root, catalog, active: null }
     const preset = await store.readPreset(summary.id)
     if (!preset) throw new Error(`Preset ${summary.id} was not found`)
     assertRevision(revision, preset.revision)
     return {
+        root,
         catalog,
         active: { summary, value: preset.value },
     }
