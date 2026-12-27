@@ -572,6 +572,15 @@ impl RootSpool {
                 let preset = document.value().object()?.ok_or_else(|| invalid("Imported record must be an object"))?;
                 let id = preset.get("id").map(|id| id.parse_value()).transpose()?.unwrap_or(Value::Null);
                 self.put("appearancePresetId", Some(&id))?;
+                let mut updates = Vec::new();
+                for field in super::export::appearance_mirrors() {
+                    if let Some(text) = self.field_json(field)? { updates.push((field, text)); }
+                }
+                if !updates.is_empty() {
+                    let mut out = Vec::new();
+                    write_updated(&preset, &updates, &mut out)?;
+                    self.put_member_json("appearancePresets", &key, Some(stored_json::text(out)?.as_str()))?;
+                }
             }
         }
         // Upstream RisuAI edits only `globalChatVariables`, so a copy an earlier export left
@@ -657,8 +666,12 @@ impl RootSpool {
         }
         if self.kind("appearancePresets")? == Some(FieldKind::Array) {
             if let Some(key) = self.selected("appearancePresets", "appearancePresetId")? {
-                let preset = self.member("appearancePresets", &key)?.ok_or_else(|| invalid("selected appearance preset is missing"))?;
+                let mut preset = self.member("appearancePresets", &key)?.ok_or_else(|| invalid("selected appearance preset is missing"))?;
+                for field in super::export::appearance_mirrors() {
+                    if let Some(value) = self.value(field)? { preset[field] = value; }
+                }
                 self.put("appearancePresetId", Some(&preset["id"]))?;
+                self.put_member("appearancePresets", &key, Some(&preset))?;
             }
         }
         self.copy_field("globalChatVariables","explicitGlobalChatVariables")?;
@@ -896,11 +909,13 @@ mod tests {
         // A converted binary is an object with one member per byte.
         let binary=Value::Object((0..300).map(|index| (index.to_string(),json!(index%256))).collect());
         let fixture=json!({
-            "botPresetsId":1,"selectedPersona":1,"appearancePresetId":1,"customCSS":".loose-root {}","temperature":0.8,"NAIsettings":{"synthetic":true},
+            "botPresetsId":1,"selectedPersona":1,"appearancePresetId":"ap-two","customCSS":".loose-root {}","temperature":0.8,"NAIsettings":{"synthetic":true},
+            "theme":"waifu","name":"not a preset name","roundIcons":false,"customBackground":"",
             "username":"edited","doNotChangeFallbackModels":true,"fallbackModels":["protected"],
             "personas":[{"id":"persona-one","name":"one"},{"id":"persona-two","name":"stale",
                 "embeddedModule":{"id":"embedded","assets":[["short","assets/e.png"],["null","assets/f.png",null]]}}],
-            "appearancePresets":[{"id":"ap-one","name":"Alpha","customCSS":".alpha {}"},{"id":"ap-two","name":"Beta","customCSS":".beta {}"}],
+            "appearancePresets":[{"id":"ap-one","name":"Alpha","customCSS":".alpha {}"},
+                {"id":"ap-two","name":"Beta","customCSS":".beta {}","customFont":"kept","roundIcons":true,"customBackground":"assets/old.png"}],
             "modules":[{"id":"module","assets":[["short","assets/m.png"],["tail","assets/n.png",null,"extra"],["kept","assets/o.png","png"],["odd",5]]}],
             "loadouts":[{"id":"loadout"}],"customModels":[{"id":"model"}],
             "plugins":[],"globalChatVariables":{"toggle_synthetic":"1","ordinary":"2"},"explicitGlobalChatVariables":{"stale":"0"},
@@ -949,7 +964,8 @@ mod tests {
         assert_eq!(streamed.revision().unwrap(),0);
         let replay=RootSpool::from_stored(&streamed.connection,second.path(),&b).unwrap();
         assert_eq!(replay.read_record("personas","persona-two",decode).unwrap().unwrap()["name"],"edited");
-        assert_eq!(replay.read_record("appearancePresets","ap-two",decode).unwrap().unwrap()["customCSS"],".beta {}");
+        assert_eq!(replay.read_record("appearancePresets","ap-two",decode).unwrap().unwrap(),
+            json!({"id":"ap-two","name":"Beta","customCSS":".loose-root {}","customFont":"kept","theme":"waifu","roundIcons":false,"customBackground":""}));
         assert_eq!(streamed.materialize_staging(&b).unwrap()["appearancePresetId"],"ap-two");
         let scratch=replay._file.as_ref().unwrap().path().to_path_buf();
         assert!(scratch.starts_with(second.path().join("external-storage").join("scratch")),"{scratch:?}");
@@ -1170,6 +1186,8 @@ mod tests {
         let fixtures = [
             json!({
                 "username": "User", "userIcon": binary(3), "personaPrompt": "\"prompt\"\n", "selectedPersona": "persona-b",
+                "appearancePresets": [{"id":"ap-one","name":"First"},{"id":"ap-two","name":"Second","theme":"old"}],
+                "appearancePresetId": "ap-two", "theme":"new", "customCSS":"", "customQuotesData":["a","b","c","d"],
                 "modules": [{"id": "m", "binary": binary(40)}, {"id": "m", "name": "repeated"}, {"name": "missing"}, {"id": "", "x": 1}, {"id": 5, "n": -0.0}],
                 "loadouts": [{"id": "l", "e": 1E5}],
                 "customModels": [{"name": "model", "id": "c"}],

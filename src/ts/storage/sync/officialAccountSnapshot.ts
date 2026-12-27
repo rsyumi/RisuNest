@@ -39,6 +39,7 @@ import {
 import { noRestoreLosses, restoreLossWarnings, type RestoreLosses } from '../restoreLosses'
 import { decodeRisuSave } from '../risuSave'
 import { prepareExternalDatabaseImport } from '../upstreamImport'
+import { deriveEffectiveAppearanceMirrors, prepareImportedAppearanceState } from '../../gui/appearancePresets'
 import {
     streamRisuSaveFromLease,
     withPinnedRisuSaveExport,
@@ -787,6 +788,11 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
             const parsed = await decodeRisuSave(result.bytes, decodeOptions)
             validateCandidate(parsed)
             decoded = parsed
+        }
+        // Recover upstream edits before preparation fills absent settings with defaults.
+        if (decoded.appearancePresets?.length) {
+            prepareImportedAppearanceState(decoded)
+            deriveEffectiveAppearanceMirrors(decoded)
         }
         const candidate = await this.dependencies.prepareCandidate(prepareExternalDatabaseImport(decoded, losses))
         validateCandidate(candidate)

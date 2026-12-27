@@ -457,8 +457,7 @@ describe('appearancePresets', () => {
         expect(db.appearancePresets[0]).toBe(originalRef)
         expect(db.appearancePresets[0].customCSS).toBe('.after {}')
 
-        // Imported backups assign unique IDs, resolve UUID selection, and keep materialized presets
-        // authoritative over loose root display fields (Option 2).
+        // An upstream client edits only the root display fields.
         const imported = {
             ...db,
             customCSS: '.from-legacy-save {}',
@@ -470,7 +469,8 @@ describe('appearancePresets', () => {
         } as unknown as Database
         prepareImportedAppearanceState(imported)
         expect(imported.appearancePresets[0].id).not.toBe(imported.appearancePresets[1].id)
-        expect(imported.appearancePresets[0].customCSS).toBe('.preset-a {}')
+        expect(imported.appearancePresets[0].customCSS).toBe('.from-legacy-save {}')
+        expect(imported.appearancePresets[1].customCSS).toBe('.preset-b {}')
 
         const importedByUuid = {
             ...db,

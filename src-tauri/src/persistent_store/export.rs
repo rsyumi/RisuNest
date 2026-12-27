@@ -210,6 +210,13 @@ pub(super) fn protected_preset_flag(key: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+pub(super) fn appearance_mirrors() -> impl Iterator<Item = &'static str> {
+    super::lww::classification::APPEARANCE_PRESET_FIELDS
+        .iter()
+        .copied()
+        .filter(|field| *field != "name")
+}
+
 pub(crate) fn derive_identity_root(
     connection: &Connection,
     generation: &str,
@@ -307,12 +314,9 @@ pub(crate) fn derive_identity_root(
         );
     }
     if let Some(preset) = appearance_preset {
-        for field in super::lww::classification::APPEARANCE_PRESET_FIELDS {
-            if *field == "name" {
-                continue;
-            }
-            if let Some(value) = preset.get(*field) {
-                root.insert((*field).into(), value.clone());
+        for field in appearance_mirrors() {
+            if let Some(value) = preset.get(field) {
+                root.insert(field.into(), value.clone());
             }
         }
     }

@@ -574,15 +574,13 @@ export function getTrackedAppearancePresetId(db: AppearancePresetStateLike): str
     return presets[index]?.id
 }
 
-/**
- * Prepares imported appearance preset state before installing a database snapshot: ensures unique
- * IDs, resolves selection, and resets the mirror tracking state while keeping materialized presets
- * authoritative over loose root display fields.
- */
+/** Upstream clients edit root display settings. Only an import adopts those edits into a preset. */
 export function prepareImportedAppearanceState(db: AppearancePresetStateLike): void {
     appearanceIdentityStates.delete(db)
     if (!Array.isArray(db.appearancePresets)) return
     normalizeAppearancePresetState(db)
+    const selected = db.appearancePresets[db.appearancePresetId ?? 0] as AppearancePreset | undefined
+    if (selected) Object.assign(selected, snapshotLiveFields(db, selected))
 }
 
 /**

@@ -38,7 +38,6 @@ fn selected_index(root: &Value, field: &str, records: &[Value]) -> usize {
 }
 fn normalize_root(mut root: Value) -> StoreResult<Value> {
     let selected = root.get("selectedPersona").cloned();
-    let selected_appearance = root.get("appearancePresetId").cloned();
     for field in [
         "modules",
         "loadouts",
@@ -96,20 +95,20 @@ fn normalize_root(mut root: Value) -> StoreResult<Value> {
             root["selectedPersona"] = id;
         }
     }
-    let selected_appearance_id = root
+    if let Some(presets) = root
         .get("appearancePresets")
         .and_then(Value::as_array)
         .filter(|presets| !presets.is_empty())
-        .and_then(|presets| {
-            let mut selection = json!({});
-            selection["appearancePresetId"] = selected_appearance.unwrap_or(json!(0));
-            let index = selected_index(&selection, "appearancePresetId", presets);
-            presets
-                .get(index)
-                .and_then(|preset| preset.get("id"))
-                .cloned()
-        });
-    if let Some(id) = selected_appearance_id {
+    {
+        let index = selected_index(&root, "appearancePresetId", presets);
+        let fields = super::export::appearance_mirrors()
+            .filter_map(|field| root.get(field).cloned().map(|value| (field, value)))
+            .collect::<Vec<_>>();
+        let preset = &mut root["appearancePresets"][index];
+        for (field, value) in fields {
+            preset[field] = value;
+        }
+        let id = preset["id"].clone();
         root["appearancePresetId"] = id;
     }
     // Upstream RisuAI edits only `globalChatVariables`, so a copy an earlier export left
@@ -263,7 +262,8 @@ mod tests {
         assert_eq!(root["appearancePresets"][0]["id"], "appearance-kept");
         assert_ne!(root["appearancePresets"][1]["id"], "appearance-kept");
         assert_eq!(root["appearancePresetId"], root["appearancePresets"][1]["id"]);
-        assert_eq!(root["appearancePresets"][1]["customCSS"], ".beta {}");
+        assert_eq!(root["appearancePresets"][0]["customCSS"], ".alpha {}");
+        assert_eq!(root["appearancePresets"][1]["customCSS"], ".loose-root {}");
         assert!(root["personas"][0]["embeddedModule"]["id"]
             .as_str()
             .is_some());
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(exported["botPresetsId"], 1);
         assert_eq!(exported["selectedPersona"], 0);
         assert_eq!(exported["appearancePresetId"], 1);
-        assert_eq!(exported["customCSS"], ".beta {}");
+        assert_eq!(exported["customCSS"], ".loose-root {}");
         assert_eq!(exported["fallbackModels"], json!(["protected"]));
         let mut file = Value::Null;
         for no_preset in [json!("missing-preset"), json!(""), json!(-1)] {
