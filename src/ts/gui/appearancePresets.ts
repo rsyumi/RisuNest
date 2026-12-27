@@ -579,6 +579,7 @@ export function getTrackedAppearancePresetId(db: AppearancePresetStateLike): str
  */
 export function prepareImportedAppearanceState(db: AppearancePresetStateLike): void {
     appearanceIdentityStates.delete(db)
+    if (!Array.isArray(db.appearancePresets)) return
     normalizeAppearancePresetState(db)
 }
 

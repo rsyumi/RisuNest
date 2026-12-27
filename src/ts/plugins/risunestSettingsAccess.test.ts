@@ -155,7 +155,7 @@ describe('settings by key', { timeout: 60_000 }, () => {
         })
         expect(item('botPresetsId')).toEqual({ key: 'botPresetsId', type: 'number', nullable: false, writable: false })
         expect(item('appearancePresetId')).toEqual({ key: 'appearancePresetId', type: 'number', nullable: false, writable: false })
-        expect(item('appearancePresets')).toEqual({ key: 'appearancePresets', type: 'array', nullable: false, writable: false })
+        expect(item('appearancePresets')).toBeUndefined()
 
         // Text follows the app's current language.
         await lang.changeLanguage('ko')
@@ -358,7 +358,7 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.writeSettings({ loreBookDepth: 3, openAIKey: 'sk-test' })).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: 'openAIKey' })
         await expect(settings.writeSettings({ botPresetsId: 1 })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'botPresetsId' })
         await expect(settings.writeSettings({ appearancePresetId: 1 })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'appearancePresetId' })
-        await expect(settings.writeSettings({ appearancePresets: [] })).resolves.toEqual({ status: 'rejected', reason: 'read-only', key: 'appearancePresets' })
+        await expect(settings.writeSettings({ appearancePresets: [] })).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: 'appearancePresets' })
         await expect(settings.writeSettings({ askRemoval: null })).resolves.toEqual({ status: 'rejected', reason: 'type', key: 'askRemoval' })
         await expect(settings.writeSettings({ loreBook: undefined })).resolves.toEqual({ status: 'rejected', reason: 'type', key: 'loreBook' })
         await expect(settings.writeSettings(JSON.parse('{"__proto__": 1}'))).resolves.toEqual({ status: 'rejected', reason: 'unavailable', key: '__proto__' })
