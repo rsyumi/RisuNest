@@ -3,12 +3,8 @@ use std::process::Command;
 use risunest_release_update::{ProductRelease, ReleaseCatalog, Repository};
 
 fn node_fixture(expression: &str) -> Vec<u8> {
-    let fixture = format!(
-        "{}/../../tests/release/fixtures.mjs",
-        env!("CARGO_MANIFEST_DIR").replace('\\', "/")
-    );
     let script = format!(
-        "import {{ productFixture, entryFixture, catalogFixture }} from 'file:///{fixture}'; process.stdout.write(JSON.stringify({expression}));"
+        "import {{ productFixture, entryFixture, catalogFixture }} from '../../tests/release/fixtures.mjs'; process.stdout.write(JSON.stringify({expression}));"
     );
     let mut command = Command::new("node");
     #[cfg(windows)]
