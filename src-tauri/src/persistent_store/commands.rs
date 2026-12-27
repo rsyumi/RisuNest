@@ -1354,8 +1354,8 @@ pub(crate) fn pds_asset_gc_maintenance(
     }))
 }
 
-/// A true result requests another idle slice to finish expired marks.
-/// None means another operation held the library. Retry after a pause.
+/// True requests another idle slice for expired marks. False waits for the
+/// next scheduled sweep. Only a busy library before a batch needs a short retry.
 #[tauri::command(async)]
 pub(crate) fn pds_message_object_sweep(
     app: AppHandle,
@@ -2523,6 +2523,11 @@ const PERIODIC_MESSAGE_SWEEP_BUDGET: std::time::Duration = std::time::Duration::
 /// it before the next batch does.
 const PERIODIC_MESSAGE_SWEEP_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_MESSAGE_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// How many batches each store gets in one sweep call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SweepBudget {
@@ -2553,7 +2558,7 @@ fn sweep_message_pages(
                 return Ok(None);
             };
             // Retain file admission across the scan, but let foreground reads and
-            // saves use the store. A stale scan retries on the next idle slice.
+            // saves use the store.
             let scan = with_store_mutex_mut_admitted(state, operation_guard, |store| {
                 if admission.external_active() { return Ok(None); }
                 // A separate reader cannot reconstruct pinned revisions. Only
@@ -2566,7 +2571,12 @@ fn sweep_message_pages(
             let prepared = match scan {
                 None => return Ok(None),
                 Some(MessageSweepPlan::Empty) => break,
-                Some(MessageSweepPlan::Scan(scan)) => scan.run()?,
+                Some(MessageSweepPlan::Scan(scan)) => {
+                    let roots = scan.run()?;
+                    #[cfg(test)]
+                    AFTER_MESSAGE_SCAN.with(|hook| { if let Some(hook) = hook.borrow_mut().take() { hook(); } });
+                    roots
+                }
                 Some(MessageSweepPlan::Inline) => SweepRoots::Inline,
                 Some(MessageSweepPlan::Cached) => SweepRoots::Cached,
             };
@@ -2577,7 +2587,11 @@ fn sweep_message_pages(
                     return store.sweep_message_page_batch(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT, expired_marks, SweepRoots::Inline);
                 }
                 Ok(batch)
-            })? else { return Ok(None); };
+            })? else {
+                // A save or external transfer invalidated the prepared batch.
+                // A short retry could repeat the entire scan on every save.
+                return Ok(Some(false));
+            };
             drop(permit);
             expired_marks = sweep.more_due;
             if sweep.wrapped {
@@ -3489,17 +3503,25 @@ mod tests {
         assert!(store.sweep_message_page_batch(Library, due, 1, true, scan.run().unwrap()).unwrap().is_none());
         store.release_revision(&lease.lease).unwrap();
 
-        let super::super::MessageSweepPlan::Scan(scan) = store.message_root_scan(Library, due, true).unwrap() else { panic!("expected library scan") };
-        let scan = scan.run().unwrap();
         let writer = rusqlite::Connection::open(&store.database_path).unwrap();
-        writer.execute("INSERT INTO external_storage_capture_files VALUES('keep','synthetic-catalog',?1)", [&hash]).unwrap();
-        assert!(store.sweep_message_page_batch(Library, due, 1, true, scan).unwrap().is_none());
+        let observer = rusqlite::Connection::open(&store.database_path).unwrap();
+        let reference = hash.clone();
+        AFTER_MESSAGE_SCAN.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                writer.execute("INSERT INTO external_storage_capture_files VALUES('keep','synthetic-catalog',?1)", [&reference]).unwrap();
+            }));
+        });
         let state = PersistentStoreState::with_test_store(store);
         let operation = state.admit_renderer_operation().unwrap();
         let admission = Arc::new(crate::native_file_jobs::admission::Admission::default());
-        assert_eq!(sweep_message_pages(Some(&admission), &state, &operation, due, SweepBudget::For(std::time::Duration::ZERO)).unwrap(), Some(false));
-        assert_eq!(writer.query_row("SELECT body FROM message_page_objects WHERE hash=?1", [&hash], |r| r.get::<_, Vec<u8>>(0)).unwrap(), body);
-        assert_eq!(writer.query_row("SELECT count(*) FROM message_page_object_marks", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let sweep = || sweep_message_pages(Some(&admission), &state, &operation, due, SweepBudget::For(std::time::Duration::ZERO)).unwrap();
+        let marks = || observer.query_row("SELECT count(*) FROM message_page_object_marks", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(sweep(), Some(false), "a stale scan must not request a short retry");
+        assert_eq!(marks(), 1, "the discarded scan must leave the mark alone");
+        assert!(admission.server().is_ok());
+        assert_eq!(sweep(), Some(false));
+        assert_eq!(marks(), 0);
+        assert_eq!(observer.query_row("SELECT body FROM message_page_objects WHERE hash=?1", [&hash], |r| r.get::<_, Vec<u8>>(0)).unwrap(), body);
     }
 
     #[test]

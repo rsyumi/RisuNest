@@ -3779,14 +3779,6 @@ impl PersistentStore {
         Ok(page)
     }
 
-    /// One bounded pass over one store's message objects. Roots are read under the
-    /// store lock and, for the store being swept, inside its write transaction, so
-    /// a reference committed before the pass is seen. They are read again only
-    /// after a change on either connection or to the held leases; pages server
-    /// sync received and has not staged yet are read on every pass. Callers hold
-    /// native file admission so no replacement runs meanwhile. Copies of the
-    /// deleted objects in the other store are marked with the short grace before
-    /// the deletion commits, so a failed mark leaves the deletion to a later pass.
     #[cfg(test)]
     pub(crate) fn sweep_message_page_objects(
         &mut self,
@@ -3830,6 +3822,12 @@ impl PersistentStore {
         }))
     }
 
+    /// Sweep a bounded batch under the store lock and native file admission.
+    /// Validate cached or separately scanned roots against both stores and the
+    /// pinned revisions inside the target's write transaction. Stale roots return
+    /// None before any deletion. Explicit cleanup can retry with inline roots.
+    /// Each batch checks unstaged receive pages and marks copies in the other
+    /// store with the short grace before committing deletions.
     fn sweep_message_page_batch(
         &mut self,
         target: MessageObjectStore,
