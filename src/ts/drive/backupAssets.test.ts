@@ -260,6 +260,7 @@ describe('pinned backup reference accumulator', () => {
         accumulator.visitRoot({
             userIcon: 'assets/user.png',
             customBackground: 'assets/background.png',
+            appearancePresets: [{ name: 'Alt', customBackground: 'assets/preset-bg.png' }],
             personas: [{ name: 'Persona', icon: 'assets/persona.png' }],
             characterOrder: [{
                 name: 'Folder', img: 'assets/folder-img.png', imgFile: 'assets/folder-file.png',
@@ -288,6 +289,7 @@ describe('pinned backup reference accumulator', () => {
             'assets/user.png',
             'assets/persona.png',
             'assets/background.png',
+            'assets/preset-bg.png',
             'assets/folder-img.png',
             'assets/folder-file.png',
             'assets/preset.png',
@@ -301,6 +303,7 @@ describe('pinned backup reference accumulator', () => {
             ...structuredClone(fixtureDatabase),
             userIcon: 'assets/user.png',
             customBackground: 'assets/background.png',
+            appearancePresets: [{ id: 'ap-1', name: 'Alt', customBackground: 'assets/preset-bg.png' }],
             personas: [{ id: 'persona', name: 'Persona', icon: 'assets/persona.png', personaPrompt: '' }],
             modules: [{ id: 'module', name: 'Module', description: '', lorebook: [], assets: [['bulk', 'assets/module.png', 'png']] }],
         } as Database
@@ -310,7 +313,7 @@ describe('pinned backup reference accumulator', () => {
         const readRoot = vi.spyOn(lease, 'readRoot')
         try {
             const assets = (await scanPinnedBackupRecords(lease, 'partial')).accumulator.finish().assetKeys
-            expect(assets).toEqual(expect.arrayContaining(['assets/user.png', 'assets/persona.png', 'assets/background.png', 'assets/folder.png']))
+            expect(assets).toEqual(expect.arrayContaining(['assets/user.png', 'assets/persona.png', 'assets/background.png', 'assets/preset-bg.png', 'assets/folder.png']))
             expect(assets).not.toContain('assets/module.png')
             expect(readRoot).not.toHaveBeenCalled()
         } finally {

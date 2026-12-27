@@ -18,8 +18,18 @@ export interface PersistentConversationMetadata {
 
 export type PersistentRoot = Omit<
     Database,
-    'characters' | 'botPresets' | 'pluginCustomStorage' | 'pluginStorageMeta' | 'botPresetsId' | 'selectedPersona'
-> & { botPresetsId: string | number; selectedPersona: string | number }
+    | 'characters'
+    | 'botPresets'
+    | 'pluginCustomStorage'
+    | 'pluginStorageMeta'
+    | 'botPresetsId'
+    | 'selectedPersona'
+    | 'appearancePresetId'
+> & {
+    botPresetsId: string | number
+    selectedPersona: string | number
+    appearancePresetId: string | number
+}
 
 /** Root fields whose members a read can name: a collection by each member's identity, a map by key. */
 export const ROOT_MEMBER_IDENTITIES = {
@@ -28,6 +38,7 @@ export const ROOT_MEMBER_IDENTITIES = {
     loadouts: 'id',
     customModels: 'id',
     personas: 'id',
+    appearancePresets: 'id',
     explicitGlobalChatVariables: null,
     protectedPresetValues: null,
 } as const satisfies Partial<Record<keyof PersistentRoot, string | null>>

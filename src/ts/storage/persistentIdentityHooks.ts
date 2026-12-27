@@ -4,6 +4,8 @@ import type { PersistentUnitMutation } from './persistentDataStore'
 export interface SelectionElsewhere {
     presetId?: string
     personaIds?: readonly (string | null)[]
+    appearancePresetId?: string
+    appearancePresetIds?: readonly (string | null)[]
     /** The switches that keep fields apart from the presets. */
     flags: Record<string, unknown>
 }

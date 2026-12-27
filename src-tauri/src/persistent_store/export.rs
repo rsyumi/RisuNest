@@ -285,6 +285,37 @@ pub(crate) fn derive_identity_root(
             }
         }
     }
+    let appearance_presets = root.get("appearancePresets").and_then(Value::as_array);
+    let selected_appearance = match root.get("appearancePresetId") {
+        Some(Value::String(id)) => appearance_presets
+            .and_then(|presets| {
+                presets
+                    .iter()
+                    .position(|v| v.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            })
+            .unwrap_or(0),
+        Some(value) => value.as_u64().unwrap_or(0) as usize,
+        None => 0,
+    };
+    let appearance_preset = appearance_presets
+        .and_then(|presets| presets.get(selected_appearance))
+        .cloned();
+    if root.contains_key("appearancePresetId") {
+        root.insert(
+            "appearancePresetId".into(),
+            Value::from(selected_appearance),
+        );
+    }
+    if let Some(preset) = appearance_preset {
+        for field in super::lww::classification::APPEARANCE_PRESET_FIELDS {
+            if *field == "name" {
+                continue;
+            }
+            if let Some(value) = preset.get(*field) {
+                root.insert((*field).into(), value.clone());
+            }
+        }
+    }
     if let Some(value) = root.get("explicitGlobalChatVariables").cloned() {
         root.insert("globalChatVariables".into(), value);
     }
@@ -1392,6 +1423,15 @@ fn project_root_resources(root: &mut Map<String, Value>, replacements: &HashMap<
     replace_mapped_string(root.get_mut("customBackground"), replacements);
     replace_mapped_string(root.get_mut("userIcon"), replacements);
 
+    if let Some(Value::Array(appearance_presets)) = root.get_mut("appearancePresets") {
+        for preset in appearance_presets {
+            let Value::Object(preset) = preset else {
+                continue;
+            };
+            replace_mapped_string(preset.get_mut("customBackground"), replacements);
+        }
+    }
+
     if let Some(Value::Array(modules)) = root.get_mut("modules") {
         for module in modules {
             let Value::Object(module) = module else {
@@ -2240,6 +2280,11 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             json!({
                 "customBackground": "old",
                 "userIcon": "erase",
+                "appearancePresets": [
+                    { "name": "Alt", "customBackground": "old", "unrelated": "old" },
+                    { "name": "Empty", "customBackground": "" },
+                    null
+                ],
                 "unrelated": "old",
                 "nested": { "icon": "old" },
                 "modules": [
@@ -2289,6 +2334,11 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
             json!({
                 "customBackground": "new",
                 "userIcon": "",
+                "appearancePresets": [
+                    { "name": "Alt", "customBackground": "new", "unrelated": "old" },
+                    { "name": "Empty", "customBackground": "" },
+                    null
+                ],
                 "unrelated": "old",
                 "nested": { "icon": "old" },
                 "modules": [

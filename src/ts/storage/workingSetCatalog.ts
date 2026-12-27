@@ -42,6 +42,7 @@ export function patchWorkingSetRoot(target: Database, root: PersistentRoot): voi
         let value = rootRecord[key]
         if (key === 'botPresetsId' && typeof value === 'string') value = Math.max(0, target.botPresets.findIndex((preset) => preset?.['id'] === value))
         if (key === 'selectedPersona' && typeof value === 'string') value = Math.max(0, root.personas?.findIndex((persona) => persona.id === value) ?? 0)
+        if (key === 'appearancePresetId' && typeof value === 'string') value = Math.max(0, root.appearancePresets?.findIndex((preset) => preset.id === value) ?? 0)
         const current = targetRecord[key]
         if (current === value) continue
         // A map's key order is part of the projection, even when all its values are unchanged.
@@ -372,6 +373,7 @@ export function projectCatalogWorkingSet(
         ...root,
         botPresetsId: typeof root.botPresetsId === 'string' ? Math.max(0, presets.findIndex((preset) => preset?.['id'] === root.botPresetsId)) : root.botPresetsId,
         selectedPersona: typeof root.selectedPersona === 'string' ? Math.max(0, root.personas?.findIndex((persona) => persona.id === root.selectedPersona) ?? 0) : root.selectedPersona,
+        appearancePresetId: typeof root.appearancePresetId === 'string' ? Math.max(0, root.appearancePresets?.findIndex((preset) => preset.id === root.appearancePresetId) ?? 0) : root.appearancePresetId,
         pluginCustomStorage: {},
         botPresets: presets,
         characters,

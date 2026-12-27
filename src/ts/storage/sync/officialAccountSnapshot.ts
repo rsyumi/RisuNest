@@ -340,8 +340,11 @@ export async function collectPinnedReferences(reader: ScopedRevisionReader, sign
     throwIfAborted(signal)
     const root = (await readRootSelection(reader, { fields: ['customBackground', 'userIcon', 'characterOrder', 'account'] })).fields
     const assets = new Set<string>()
-    addOfficialAssets(assets, listDatabaseRootResources({ customBackground: root.customBackground, userIcon: root.userIcon }))
-    for (const field of ['modules', 'personas'] as const) {
+    addOfficialAssets(assets, listDatabaseRootResources({
+        customBackground: root.customBackground,
+        userIcon: root.userIcon,
+    }))
+    for (const field of ['modules', 'personas', 'appearancePresets'] as const) {
         for await (const member of iterateRootMembers(reader, field)) {
             throwIfAborted(signal)
             addOfficialAssets(assets, listDatabaseRootResources({ [field]: [member] }))

@@ -129,6 +129,18 @@ export const library = {
         chatPreset: "Cuộc trò chuyện hiện tại",
         change: "Thay đổi",
     },
+    appearancePresets: {
+        title: "Preset giao diện",
+        defaultPresetName: "Mặc định",
+        newPresetName: "Preset mới",
+        exported: "Đã xuất preset giao diện \"{0}\".",
+        imported: "Đã nhập preset giao diện \"{0}\".",
+        importError: "Tệp preset giao diện không hợp lệ.",
+        importBackgroundTooLarge: "Ảnh nền của preset vượt quá kích thước tối đa cho phép.",
+        importBackgroundSaveError: "Không thể lưu ảnh nền của preset.",
+        exportError: "Không thể xuất preset giao diện.",
+        cannotDeleteLast: "Phải giữ lại ít nhất một preset giao diện.",
+    },
     promptList: {
         count: "{0} lời nhắc",
     },

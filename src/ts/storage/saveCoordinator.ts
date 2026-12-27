@@ -5569,6 +5569,7 @@ export class SaveCoordinator {
         if (isTauri) delete rootValue.account
         if (typeof rootValue.botPresetsId === 'number' && typeof botPresets?.[rootValue.botPresetsId]?.['id'] === 'string') (rootValue as RootDatabase).botPresetsId = botPresets[rootValue.botPresetsId]['id'] as string
         if (typeof rootValue.selectedPersona === 'number' && typeof rootValue.personas?.[rootValue.selectedPersona]?.id === 'string') (rootValue as RootDatabase).selectedPersona = rootValue.personas[rootValue.selectedPersona].id
+        if (typeof rootValue.appearancePresetId === 'number' && typeof rootValue.appearancePresets?.[rootValue.appearancePresetId]?.id === 'string') (rootValue as RootDatabase).appearancePresetId = rootValue.appearancePresets[rootValue.appearancePresetId].id
         const rootEntries = this.rootEntriesOf(rootValue)
         const pluginStorageUnavailable =
             !Object.prototype.hasOwnProperty.call(database, 'pluginCustomStorage') &&

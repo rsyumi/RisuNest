@@ -126,8 +126,13 @@ export function capturePersistentRoot(database: Database): RootDatabase {
     if (isTauri) delete root.account
     const presetId = database.botPresets?.[database.botPresetsId]?.['id']
     const personaId = database.personas?.[database.selectedPersona]?.id
-    return { ...root, botPresetsId: typeof presetId === 'string' ? presetId : root.botPresetsId,
-        selectedPersona: typeof personaId === 'string' ? personaId : root.selectedPersona }
+    const appearancePresetId = database.appearancePresets?.[database.appearancePresetId]?.id
+    return {
+        ...root,
+        botPresetsId: typeof presetId === 'string' ? presetId : root.botPresetsId,
+        selectedPersona: typeof personaId === 'string' ? personaId : root.selectedPersona,
+        appearancePresetId: typeof appearancePresetId === 'string' ? appearancePresetId : root.appearancePresetId,
+    }
 }
 
 export function capturePersistentPluginStorage(
@@ -1244,6 +1249,7 @@ export function createPersistentDataRuntime(
         }))]
         const rootValue = (field: string) => captureEntryValue(field, (database as unknown as Record<string, unknown>)[field])
         let rootBefore: unknown[] = []
+        let derivedKeys: string[] = []
         const receivedPlugins = localIntent ? [] : [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, collection, name] = JSON.parse(key) as string[]
             return kind === 'record' && collection === 'plugins' ? [name] : []
@@ -1287,7 +1293,8 @@ export function createPersistentDataRuntime(
             dependencies.state.afterRemoteApply?.()
             const afterDerive = captureLiveRootEntries()
             // A field the derive changed holds a stored value, not an edit to save again.
-            for (const key of changedRootKeys(beforeDerive, afterDerive)) {
+            derivedKeys = changedRootKeys(beforeDerive, afterDerive)
+            for (const key of derivedKeys) {
                 const root = projectionBaseline.root as unknown as Record<string, unknown>
                 if (afterDerive.has(key)) root[key] = afterDerive.get(key)
                 else delete root[key]
@@ -1309,6 +1316,9 @@ export function createPersistentDataRuntime(
         })
         coordinator.adoptAppliedUnitState(lease.revision, rootDraftMutations(applied.rootEntries, applied.root), applied.presets, applied.characters, applied.presetRecords)
         const changedRootFields = new Set(rootFields.filter((field, index) => !sameEntryValue(rootValue(field), rootBefore[index])))
+        for (const key of derivedKeys) {
+            if (!rootFields.includes(key)) changedRootFields.add(key)
+        }
         if (changedRootFields.size > 0) {
             try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
             catch (error) { dependencies.onBackgroundError?.(error) }
@@ -1376,13 +1386,17 @@ export function createPersistentDataRuntime(
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {
         const known = coordinator.capturePersistentBaselineEntries()
-        const names = ['botPresetsId', ...new Set(Object.values(protectedPresetGroups))] as (keyof PersistentRoot)[]
-        const { fields, orders } = await readRootSelection(reader, { fields: names, orders: ['personas'] })
-        const { botPresetsId, ...flags } = Object.fromEntries(names.filter((name) => !canonicalValuesEqual(fields[name], known.get(name))).map((name) => [name, fields[name]]))
+        const names = ['botPresetsId', 'appearancePresetId', ...new Set(Object.values(protectedPresetGroups))] as (keyof PersistentRoot)[]
+        const { fields, orders } = await readRootSelection(reader, { fields: names, orders: ['personas', 'appearancePresets'] })
+        const { botPresetsId, appearancePresetId, ...flags } = Object.fromEntries(names.filter((name) => !canonicalValuesEqual(fields[name], known.get(name))).map((name) => [name, fields[name]]))
         const personaIds = (known.get('personas') as Database['personas'] | undefined)?.map((persona) => persona.id)
+        const storedAppearanceIds = orders.appearancePresets ?? []
+        const knownAppearanceIds = (known.get('appearancePresets') as Database['appearancePresets'] | undefined)?.map((preset) => preset.id) ?? []
         return {
             presetId: typeof botPresetsId === 'string' ? botPresetsId : undefined,
             personaIds: canonicalValuesEqual(orders.personas, personaIds) ? undefined : orders.personas,
+            appearancePresetId: typeof appearancePresetId === 'string' ? appearancePresetId : undefined,
+            appearancePresetIds: canonicalValuesEqual(storedAppearanceIds, knownAppearanceIds) ? undefined : storedAppearanceIds,
             flags,
         }
     }
@@ -1522,15 +1536,23 @@ export function createPersistentDataRuntime(
                 // A field that belongs to the selected preset is stored there.
                 const read = [{ key: JSON.stringify(['root', field]), type: 'delete' as const }]
                 const [{ key }] = translatePersistentRootUnitIntents(read, elsewhere)
-                const moved = key !== translatePersistentRootUnitIntents(read)[0].key || field === 'selectedPersona' && elsewhere.personaIds
+                const moved = key !== translatePersistentRootUnitIntents(read)[0].key
+                    || (field === 'selectedPersona' && elsewhere.personaIds)
                 const [kind, id, name = field] = JSON.parse(key) as string[]
                 const [stored, before] = (kind === 'preset'
                     ? [(await reader.readPreset(id))?.value, coordinator.capturePresetRecordBaseline().find((preset) => preset['id'] === id)]
-                    : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
-                    : [root, known]) as (Record<string, unknown> | undefined)[]
+                    : kind === 'appearance-preset'
+                        ? [
+                            (await readRootSelection(reader, { members: { appearancePresets: [id] } })).members.appearancePresets[id],
+                            (known.appearancePresets as Database['appearancePresets'] | undefined)?.find((preset) => preset.id === id),
+                        ]
+                        : kind === 'preset-protected' ? [root.protectedPresetValues, known.protectedPresetValues]
+                        : [root, known]) as (Record<string, unknown> | undefined)[]
                 if (!moved && (!stored || !before || !Object.hasOwn(stored, name) || canonicalValuesEqual(stored[name], before[name]))) continue
                 const value = stored?.[name]
-                changed[field] = field === 'selectedPersona' && typeof value === 'string' ? Math.max(0, orders.personas?.indexOf(value) ?? 0) : value
+                changed[field] = field === 'selectedPersona' && typeof value === 'string'
+                    ? Math.max(0, orders.personas?.indexOf(value) ?? 0)
+                    : value
             }
             return changed
         },

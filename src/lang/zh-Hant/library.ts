@@ -129,6 +129,18 @@ export const library = {
         chatPreset: "目前的對話",
         change: "變更",
     },
+    appearancePresets: {
+        title: "外觀預設集",
+        defaultPresetName: "預設",
+        newPresetName: "新預設集",
+        exported: "已匯出外觀預設集「{0}」。",
+        imported: "已匯入外觀預設集「{0}」。",
+        importError: "無效的外觀預設集檔案。",
+        importBackgroundTooLarge: "預設集背景圖片超出了允許的最大大小。",
+        importBackgroundSaveError: "無法儲存預設集背景圖片。",
+        exportError: "無法匯出外觀預設集。",
+        cannotDeleteLast: "至少需要保留一個外觀預設集。",
+    },
     promptList: {
         count: "{0} 個提示詞",
     },

@@ -34,6 +34,10 @@ describe('coldstorageData', () => {
         const root = {
             customBackground: 'assets/background.png',
             userIcon: 'assets/user.png',
+            appearancePresets: [{
+                name: 'Alt',
+                customBackground: 'assets/preset-background.png',
+            }],
             modules: [{
                 assets: [['module asset', 'assets/module.png', 'png']],
                 icon: 'assets/module-icon.png',
@@ -59,6 +63,7 @@ describe('coldstorageData', () => {
         expect(listDatabaseRootResources(root)).toEqual([
             'assets/background.png',
             'assets/user.png',
+            'assets/preset-background.png',
             'assets/module.png',
             'assets/module-icon.png',
             'assets/persona.png',
@@ -69,6 +74,7 @@ describe('coldstorageData', () => {
         expect(listDatabaseRootResources(replaced)).toEqual([
             'remote/assets/background.png',
             'remote/assets/user.png',
+            'remote/assets/preset-background.png',
             'remote/assets/module.png',
             'remote/assets/module-icon.png',
             'remote/assets/persona.png',

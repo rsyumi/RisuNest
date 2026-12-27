@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { personaMirrorMap, presetMirrorMap } from './effectiveIdentityState'
+import { APPEARANCE_PRESET_FIELDS } from '../gui/appearancePresets'
 import { sharedRootFields } from './persistentRootFields'
 import { CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
 
@@ -28,7 +29,7 @@ const derivedRootFields = [
 
 /** Synced through record, order, toggle, variable or protected-value units instead of a root unit. */
 const ownUnitRootFields = [
-    'characters', 'botPresets', 'personas', 'modules', 'plugins', 'loadouts', 'customModels',
+    'characters', 'botPresets', 'personas', 'appearancePresets', 'modules', 'plugins', 'loadouts', 'customModels',
     'pluginCustomStorage', 'pluginStorageMeta', 'characterOrder', 'protectedPresetValues', 'explicitGlobalChatVariables',
 ]
 
@@ -52,7 +53,7 @@ function databaseKeys(): string[] {
 
 function nativeFields(name: string): string[] {
     const source = readFileSync('src-tauri/src/persistent_store/lww_classification.rs', 'utf8')
-    const body = new RegExp(`pub\\(super\\) const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`).exec(source)?.[1]
+    const body = new RegExp(`pub(?:\\([^)]+\\))? const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`).exec(source)?.[1]
     if (body === undefined) throw new Error(`${name} not found`)
     return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1])
 }
@@ -98,5 +99,11 @@ describe('content field classification', () => {
         // The native capture shares statics on its own, without its messages.
         expect([...character, 'statics'].sort()).toEqual([...CHARACTER_SHARED_FIELDS].sort())
         expect(conversation).toEqual([...CONVERSATION_SHARED_FIELDS].sort())
+    })
+
+    it('keeps the native appearance preset field list equal to the TypeScript preset fields', () => {
+        const native = nativeFields('APPEARANCE_PRESET_FIELDS')
+        expect(native).toEqual([...native].sort())
+        expect(native).toEqual(['name', ...APPEARANCE_PRESET_FIELDS].sort())
     })
 })

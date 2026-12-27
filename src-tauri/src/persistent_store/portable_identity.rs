@@ -75,6 +75,7 @@ impl IdentityRemap {
     fn root(&self, value: &mut Value) {
         self.field(value, "botPresetsId", "preset");
         self.field(value, "selectedPersona", "persona");
+        self.field(value, "appearancePresetId", "appearance-preset");
         self.list(value, "enabledModules", "modules");
         self.models(value);
         if let Some(order) = value.get_mut("characterOrder") {
@@ -194,7 +195,7 @@ impl IdentityRemap {
                 p[1] = self.id("character", &owner);
                 p[2] = self.conversation(&owner, &p[2]);
             }
-            "preset" | "persona" => p[1] = self.id(&p[0], &p[1]),
+            "preset" | "persona" | "appearance-preset" => p[1] = self.id(&p[0], &p[1]),
             "record" => p[2] = self.id(&p[1], &p[2]),
             "order" if p[1] == "conversations" => p[2] = self.id("character", &p[2]),
             _ => (),
@@ -245,6 +246,7 @@ impl IdentityRemap {
                     "characters" => "character",
                     "presets" => "preset",
                     "personas" => "persona",
+                    "appearancePresets" => "appearance-preset",
                     kind => kind,
                 },
                 if p[1] == "conversations" {
@@ -528,8 +530,9 @@ fn identity_rows(db: &Connection, sql: &str, generation: &str) -> StoreResult<Ve
 }
 
 /// The root collections whose records carry identities, with their kinds.
-const ROOT_RECORDS: [(&str, &str); 4] = [
+const ROOT_RECORDS: [(&str, &str); 5] = [
     ("personas", "persona"),
+    ("appearancePresets", "appearance-preset"),
     ("modules", "modules"),
     ("loadouts", "loadouts"),
     ("customModels", "customModels"),
@@ -538,6 +541,7 @@ const ROOT_RECORDS: [(&str, &str); 4] = [
 const ROOT_REMAPPED: &[&str] = &[
     "botPresetsId",
     "selectedPersona",
+    "appearancePresetId",
     "enabledModules",
     "aiModel",
     "subModel",
@@ -664,7 +668,7 @@ mod tests {
     }
     fn stage(store: &mut PersistentStore) -> String {
         let id = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&id,&json!({"botPresetsId":"preset","selectedPersona":"persona","personas":[{"id":"persona"}],"modules":[{"id":"module"}],"enabledModules":["module"],"loadouts":[{"id":"loadout","characterIds":["char"],"modules":["module"],"personaId":"persona","presetName":"kept upstream name"}],"customModels":[{"id":"model"}],"characterOrder":[{"name":"folder","data":["char"]}]})).unwrap();
+        store.replace_put_root(&id,&json!({"botPresetsId":"preset","selectedPersona":"persona","appearancePresetId":"appearance-preset","personas":[{"id":"persona"}],"appearancePresets":[{"id":"appearance-preset","name":"Alpha","customCSS":".a {}"}],"modules":[{"id":"module"}],"enabledModules":["module"],"loadouts":[{"id":"loadout","characterIds":["char"],"modules":["module"],"personaId":"persona","presetName":"kept upstream name"}],"customModels":[{"id":"model"}],"characterOrder":[{"name":"folder","data":["char"]}]})).unwrap();
         store
             .replace_put_presets(
                 &id,
@@ -736,6 +740,7 @@ mod tests {
             vec!["exists", "character", "char"],
             vec!["exists", "preset", "preset"],
             vec!["exists", "persona", "persona"],
+            vec!["exists", "appearance-preset", "appearance-preset"],
             vec!["exists", "modules", "module"],
             vec!["exists", "loadouts", "loadout"],
             vec!["exists", "customModels", "model"],
@@ -753,6 +758,8 @@ mod tests {
         assert_eq!(db["loadouts"][0]["presetName"], "kept upstream name");
         assert_eq!(db["enabledModules"][0], db["modules"][0]["id"]);
         assert_eq!(db["botPresetsId"], db["botPresets"][0]["id"]);
+        assert_ne!(db["appearancePresetId"], "appearance-preset");
+        assert_eq!(db["appearancePresetId"], db["appearancePresets"][0]["id"]);
         assert_eq!(db["botPresets"][0]["aiModel"], db["customModels"][0]["id"]);
         let chat = &char["chats"][0];
         assert_ne!(chat["id"], "chat");

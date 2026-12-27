@@ -93,6 +93,7 @@ function planRootChanges(
     }
     // The selection names its persona by ID, so a persona list change reads it to find its place.
     if (plan.orders.has('personas')) plan.fields.add('selectedPersona')
+    if (plan.orders.has('appearancePresets')) plan.fields.add('appearancePresetId')
 }
 
 /** The persona an embedded module asset owner names, from its `[personaId, moduleId]` locator. */
@@ -312,6 +313,10 @@ function overlayRootParts(
     if (typeof overlay.selectedPersona === 'string') {
         const selected = overlay.selectedPersona
         overlay.selectedPersona = Math.max(0, (overlay.personas as Record<string, unknown>[] | undefined)?.findIndex((persona) => persona?.id === selected) ?? 0)
+    }
+    if (typeof overlay.appearancePresetId === 'string') {
+        const selected = overlay.appearancePresetId
+        overlay.appearancePresetId = Math.max(0, (overlay.appearancePresets as Record<string, unknown>[] | undefined)?.findIndex((preset) => preset?.id === selected) ?? 0)
     }
     for (const [field, names] of plan.members) {
         if (fields.has(field) || lists.has(field)) continue

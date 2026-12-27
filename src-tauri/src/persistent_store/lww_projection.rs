@@ -46,6 +46,7 @@ pub(super) fn known(key: &UnitKey) -> bool {
         "conversation" => CONVERSATION_FIELDS.contains(&p[3].as_str()),
         "preset" => PRESET_FIELDS.contains(&p[2].as_str()) && p[2] != "openAIKey",
         "persona" => PERSONA_FIELDS.contains(&p[2].as_str()),
+        "appearance-preset" => APPEARANCE_PRESET_FIELDS.contains(&p[2].as_str()),
         "preset-protected" => PROTECTED_FIELDS.contains(&p[1].as_str()),
         "exists" => matches!(
             p[1].as_str(),
@@ -53,6 +54,7 @@ pub(super) fn known(key: &UnitKey) -> bool {
                 | "conversation"
                 | "preset"
                 | "persona"
+                | "appearance-preset"
                 | "modules"
                 | "loadouts"
                 | "customModels"
@@ -67,6 +69,7 @@ pub(super) fn known(key: &UnitKey) -> bool {
                 | "conversations"
                 | "presets"
                 | "personas"
+                | "appearancePresets"
                 | "modules"
                 | "plugins"
                 | "loadouts"
@@ -174,12 +177,13 @@ fn stored_elements(value: Option<Raw<'_>>) -> StoreResult<Vec<Raw<'_>>> {
     Ok(value.map(Raw::elements).transpose()?.flatten().unwrap_or_default())
 }
 /// The root collections that units hold, by the field that names a record.
-const ROOT_RECORDS: [(&str, &str); 5] = [
+const ROOT_RECORDS: [(&str, &str); 6] = [
     ("modules", "id"),
     ("plugins", "name"),
     ("loadouts", "id"),
     ("customModels", "id"),
     ("personas", "id"),
+    ("appearancePresets", "id"),
 ];
 /// A root field as a capture reads it.
 enum RootRead<'a> {
@@ -274,6 +278,11 @@ fn capture_root_record(
 ) -> StoreResult<String> {
     let (id_field, required, invalid) = match collection {
         "personas" => ("id", "persona-identity-required", "persona-identity-invalid"),
+        "appearancePresets" => (
+            "id",
+            "appearance-preset-identity-required",
+            "appearance-preset-identity-invalid",
+        ),
         "plugins" => ("name", "record-identity-required", "record-identity-invalid"),
         _ => ("id", "record-identity-required", "record-identity-invalid"),
     };
@@ -285,6 +294,15 @@ fn capture_root_record(
     if collection == "personas" {
         add(db, out, &["exists", "persona", &id], &json!(true))?;
         stored_fields(db, out, &["persona", &id], Some(&record), PERSONA_FIELDS)?;
+    } else if collection == "appearancePresets" {
+        add(db, out, &["exists", "appearance-preset", &id], &json!(true))?;
+        stored_fields(
+            db,
+            out,
+            &["appearance-preset", &id],
+            Some(&record),
+            APPEARANCE_PRESET_FIELDS,
+        )?;
     } else {
         if collection != "plugins" {
             add(db, out, &["exists", collection, &id], &json!(true))?;
@@ -337,7 +355,11 @@ fn capture_root_fields(
         fields.visit_records(collection, &value, |record| {
             let id = capture_root_record(db, out, collection, record)?;
             if !seen.insert(id.clone()) {
-                return Err(error(if collection == "personas" { "persona-identity-invalid" } else { "record-identity-invalid" }));
+                return Err(error(match collection {
+                    "personas" => "persona-identity-invalid",
+                    "appearancePresets" => "appearance-preset-identity-invalid",
+                    _ => "record-identity-invalid",
+                }));
             }
             order.push(id);
             Ok(())
@@ -433,6 +455,32 @@ fn root_member<T>(
         }),
     }
 }
+/// Whether a named member exists in a root collection.
+pub(super) fn has_root_member(
+    db: &Connection,
+    generation: &str,
+    field: &str,
+    id_field: &str,
+    name: &str,
+) -> StoreResult<bool> {
+    Ok(root_member(db, generation, field, Some(id_field), name, |_| Ok(()))?.is_some())
+}
+/// Whether a named member exists in a root collection and lacks `member_field`.
+pub(super) fn root_member_lacks_field(
+    db: &Connection,
+    generation: &str,
+    field: &str,
+    id_field: &str,
+    name: &str,
+    member_field: &str,
+) -> StoreResult<bool> {
+    Ok(root_member(db, generation, field, Some(id_field), name, |record| {
+        Ok(record
+            .object()?
+            .is_some_and(|object| object.get(member_field).is_none()))
+    })?
+    .unwrap_or(false))
+}
 /// Captures one root member or collection order by its unit key.
 fn root_unit(db: &Connection, generation: &str, p: &[String]) -> StoreResult<Option<UnitValue>> {
     let id_field = |collection: &str| if collection == "plugins" { "name" } else { "id" };
@@ -442,6 +490,9 @@ fn root_unit(db: &Connection, generation: &str, p: &[String]) -> StoreResult<Opt
         "preset-protected" => root_member(db, generation, "protectedPresetValues", None, &p[1], encode),
         "persona" => root_member(db, generation, "personas", Some("id"), &p[1], |persona| {
             persona.object()?.and_then(|record| record.get(&p[2])).map(encode).transpose()
+        }).map(Option::flatten),
+        "appearance-preset" => root_member(db, generation, "appearancePresets", Some("id"), &p[1], |preset| {
+            preset.object()?.and_then(|record| record.get(&p[2])).map(encode).transpose()
         }).map(Option::flatten),
         "record" => root_member(db, generation, &p[1], Some(id_field(&p[1])), &p[2], |record| {
             record_unit(db, &record.object()?.ok_or_else(|| error("record-identity-required"))?)
@@ -996,6 +1047,7 @@ fn capture_key(
             "conversation" => capture_conversation(db, generation, &p[2], &p[3], None, true, out)?,
             "preset" => capture_preset(db, generation, &p[2], out)?,
             "persona" => capture_root_member(db, generation, "personas", &p[2], out)?,
+            "appearance-preset" => capture_root_member(db, generation, "appearancePresets", &p[2], out)?,
             collection => capture_root_member(db, generation, collection, &p[2], out)?,
         },
         "plugin" => {
@@ -1311,6 +1363,27 @@ pub(in crate::persistent_store) mod value_reference {
         if includes("personas") && value.get("personas").is_some() {
             add(db, out, &["order", "personas"], &json!(personas))?;
         }
+        let mut appearance_presets = Vec::new();
+        for preset in value
+            .get("appearancePresets").filter(|_| includes("appearancePresets"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = preset
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error("appearance-preset-identity-required"))?;
+            if id.is_empty() || appearance_presets.iter().any(|old| old == id) {
+                return Err(error("appearance-preset-identity-invalid"));
+            }
+            add(db, out, &["exists", "appearance-preset", id], &json!(true))?;
+            fields(db, out, &["appearance-preset", id], preset, APPEARANCE_PRESET_FIELDS)?;
+            appearance_presets.push(id.to_owned());
+        }
+        if includes("appearancePresets") && value.get("appearancePresets").is_some() {
+            add(db, out, &["order", "appearancePresets"], &json!(appearance_presets))?;
+        }
         if let Some(vars) = value
             .get("explicitGlobalChatVariables").filter(|_| includes("explicitGlobalChatVariables"))
             .and_then(Value::as_object)
@@ -1557,7 +1630,7 @@ fn mutation_value(
     if !known(key)
         && !matches!(
             p[0].as_str(),
-            "root" | "character" | "conversation" | "preset" | "persona"
+            "root" | "character" | "conversation" | "preset" | "persona" | "appearance-preset"
         )
     {
         return Err(error("unit-not-editable"));
@@ -1569,7 +1642,7 @@ fn mutation_value(
         ))
         || (matches!(
             p[0].as_str(),
-            "character" | "conversation" | "preset" | "persona"
+            "character" | "conversation" | "preset" | "persona" | "appearance-preset"
         ) && matches!(
             p.last().unwrap().as_str(),
             "id" | "chaId" | "type" | "message" | "chats"
@@ -1626,7 +1699,16 @@ pub(in crate::persistent_store) fn apply_mutations(
             characters.entry(p[1].clone()).or_default().push(mutation);
             continue;
         }
-        if !matches!(p[0].as_str(), "root" | "toggle" | "variable" | "preset-protected" | "persona" | "record") {
+        if !matches!(
+            p[0].as_str(),
+            "root"
+                | "toggle"
+                | "variable"
+                | "preset-protected"
+                | "persona"
+                | "appearance-preset"
+                | "record"
+        ) {
             flush(&mut characters)?;
         }
         apply_mutation(tx, generation, mutation)?;
@@ -1652,6 +1734,7 @@ fn patch_root(v: &mut Value, p: &[String], next: Option<Value>) -> StoreResult<(
             }
             patch_array(v, "personas", "id", &p[1], Some(&p[2]), next)
         }
+        "appearance-preset" => patch_array(v, "appearancePresets", "id", &p[1], Some(&p[2]), next),
         "record" => patch_array(v, &p[1], if p[1] == "plugins" { "name" } else { "id" }, &p[2], None, next),
         _ => Err(error("unit-not-editable")),
     }
@@ -1712,6 +1795,7 @@ pub(in crate::persistent_store) fn apply_root_unit(
         "toggle" | "variable" => "explicitGlobalChatVariables",
         "preset-protected" => "protectedPresetValues",
         "persona" => "personas",
+        "appearance-preset" => "appearancePresets",
         "record" => p[1].as_str(),
         _ => return Err(error("unit-not-editable")),
     };
@@ -2067,7 +2151,13 @@ fn apply_value(
     if receive_map(tx, key, value, Some((tx, generation)))? { return Ok(()); }
     let next = json_value_resolved(tx, value)?;
     match p[0].as_str() {
-        "root" | "toggle" | "variable" | "preset-protected" | "persona" | "record" => {
+        "root"
+        | "toggle"
+        | "variable"
+        | "preset-protected"
+        | "persona"
+        | "appearance-preset"
+        | "record" => {
             apply_root_unit(tx, generation, &p, next)?;
         }
         "character" => patch_character_fields(tx, generation, &p[1], vec![(p.clone(), next)], local)?,
@@ -2132,7 +2222,11 @@ fn apply_value(
                         )?;
                     }
                     collection => {
-                        let collection = if collection == "persona" { "personas" } else { collection };
+                        let collection = match collection {
+                            "persona" => "personas",
+                            "appearance-preset" => "appearancePresets",
+                            other => other,
+                        };
                         apply_root_unit(tx, generation, &[String::from("record"), collection.to_owned(), p[2].clone()], None)?;
                     }
                 }
@@ -2194,6 +2288,13 @@ fn apply_value(
                         // Fields can arrive in a later receive than the membership.
                         if root_member(tx, generation, "personas", Some("id"), &p[2], |_| Ok(()))?.is_none() {
                             let unit = [String::from("record"), String::from("personas"), p[2].clone()];
+                            apply_root_unit(tx, generation, &unit, Some(json!({"id":p[2]})))?;
+                        }
+                    }
+                    "appearance-preset" => {
+                        // Fields can arrive in a later receive than the membership.
+                        if root_member(tx, generation, "appearancePresets", Some("id"), &p[2], |_| Ok(()))?.is_none() {
+                            let unit = [String::from("record"), String::from("appearancePresets"), p[2].clone()];
                             apply_root_unit(tx, generation, &unit, Some(json!({"id":p[2]})))?;
                         }
                     }
@@ -2482,6 +2583,7 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
                 "conversation" => unit_key(&["order", "conversations", &p[2]])?,
                 "preset" => unit_key(&["order", "presets"])?,
                 "persona" => unit_key(&["order", "personas"])?,
+                "appearance-preset" => unit_key(&["order", "appearancePresets"])?,
                 other => unit_key(&["order", other])?,
             }),
             "record" => Some(unit_key(&["order", &p[1]])?),
@@ -2569,6 +2671,7 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
             "conversations" => "conversation",
             "presets" => "preset",
             "personas" => "persona",
+            "appearancePresets" => "appearance-preset",
             other => other,
         };
         let units: Vec<(String, String)> = {
@@ -2695,7 +2798,7 @@ pub(in crate::persistent_store) fn refresh_orders_charged(
         }
         if matches!(
             p[1].as_str(),
-            "personas" | "modules" | "loadouts" | "customModels" | "plugins"
+            "personas" | "appearancePresets" | "modules" | "loadouts" | "customModels" | "plugins"
         ) {
             sort_root_records(tx, generation, &p[1], &ids)?;
             if let Some(written) = written.as_deref_mut() { written(root_bytes(tx, generation)?)?; }
@@ -2812,6 +2915,7 @@ fn is_local_root_field(key: &str) -> bool {
                 | "loadouts"
                 | "customModels"
                 | "personas"
+                | "appearancePresets"
                 | "characterOrder"
                 | "protectedPresetValues"
                 | "explicitGlobalChatVariables"

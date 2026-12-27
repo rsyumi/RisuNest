@@ -2705,8 +2705,8 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
         if (!root) throw new TypeError('Missing root')
         const value = root.value as unknown as Record<string, unknown>
         if (kind === 'root') patch(value, id)
-        else if (kind === 'exists' && ['modules', 'loadouts', 'customModels', 'persona'].includes(id)) {
-            const collectionKey = id === 'persona' ? 'personas' : id
+        else if (kind === 'exists' && ['modules', 'loadouts', 'customModels', 'persona', 'appearance-preset'].includes(id)) {
+            const collectionKey = id === 'persona' ? 'personas' : id === 'appearance-preset' ? 'appearancePresets' : id
             const values = (value[collectionKey] ??= []) as Record<string, unknown>[]
             const index = values.findIndex((item) => item.id === field)
             if (mutation.type === 'delete') { if (index >= 0) values.splice(index, 1) }
@@ -2731,6 +2731,10 @@ export class IndexedDbPersistentDataStore implements PersistentDataStore {
             const persona = (value.personas as Record<string, unknown>[]).find((item) => item.id === id)
             if (!persona) throw new TypeError('Missing persona parent')
             patch(persona, field)
+        } else if (kind === 'appearance-preset') {
+            const preset = (value.appearancePresets as Record<string, unknown>[] | undefined)?.find((item) => item.id === id)
+            if (!preset) throw new TypeError('Missing appearance preset parent')
+            patch(preset, field)
         } else if (kind === 'preset-protected') {
             const values = (value.protectedPresetValues ??= {}) as Record<string, unknown>
             patch(values, id)

@@ -1,4 +1,6 @@
-use super::classification::{CHARACTER_FIELDS, CONVERSATION_FIELDS, PRESET_FIELDS, ROOT_FIELDS};
+use super::classification::{
+    APPEARANCE_PRESET_FIELDS, CHARACTER_FIELDS, CONVERSATION_FIELDS, PRESET_FIELDS, ROOT_FIELDS,
+};
 use super::*;
 
 /// The shared fields whose stored units this library has projected.
@@ -7,6 +9,7 @@ const META_KEY: &str = "projectedSharedFields";
 /// Fields this build shares that app-v1.0.0 did not. A library without a record was last
 /// opened by a build sharing at most the others.
 const LISTED_SINCE_FIRST_RELEASE: &[(&str, &str)] = &[
+    ("root", "appearancePresetId"),
     ("root", "authorNotePresets"),
     ("root", "blockedRealmCreators"),
     ("root", "hideRelatedLinks"),
@@ -32,6 +35,8 @@ struct Projected {
     character: BTreeSet<String>,
     conversation: BTreeSet<String>,
     preset: BTreeSet<String>,
+    #[serde(default)]
+    appearance_preset: BTreeSet<String>,
 }
 
 impl Projected {
@@ -42,6 +47,7 @@ impl Projected {
             character: set(CHARACTER_FIELDS),
             conversation: set(CONVERSATION_FIELDS),
             preset: set(PRESET_FIELDS),
+            appearance_preset: set(APPEARANCE_PRESET_FIELDS),
         }
     }
 
@@ -50,6 +56,7 @@ impl Projected {
         for (kind, field) in LISTED_SINCE_FIRST_RELEASE {
             projected.fields_mut(kind).remove(*field);
         }
+        projected.appearance_preset.clear();
         projected
     }
 
@@ -107,9 +114,84 @@ pub(in crate::persistent_store) fn body_stored(db: &Connection, value: &UnitValu
 }
 
 /// Stored units of the fields `projected` does not list, for documents of `generation` that
-/// lack the field.
-fn lacking_units(tx: &Transaction<'_>, generation: &str, projected: &Projected) -> StoreResult<Vec<(UnitKey, UnitValue)>> {
+/// lack the field. Also returns whether `order/appearancePresets` should be refreshed after
+/// applying those units.
+fn lacking_units(
+    tx: &Transaction<'_>,
+    generation: &str,
+    projected: &Projected,
+) -> StoreResult<(Vec<(UnitKey, UnitValue)>, bool)> {
     let current = Projected::current();
+    let mut lacking = Vec::new();
+    let mut pending_appearance_presets = BTreeSet::new();
+    let has_root = super::super::root_store::read_header(tx, generation)?.is_some();
+
+    if has_root && projected.appearance_preset.is_empty() && !current.appearance_preset.is_empty() {
+        let mut statement = tx.prepare(
+            "SELECT key FROM lww_units WHERE json_extract(key,'$[0]')='exists' AND json_extract(key,'$[1]')='appearance-preset' ORDER BY key",
+        )?;
+        let keys = statement
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in keys {
+            let key: UnitKey = wire(key.try_into())?;
+            if !projection::known(&key) {
+                continue;
+            }
+            let Some((_, value)) = read_unit(tx, &key)? else { continue };
+            if matches!(value, UnitValue::Deleted) || !body_stored(tx, &value)? {
+                continue;
+            }
+            let p = key.components();
+            let id = &p[2];
+            if parent_status_in_generation(tx, &key, Some(generation))? == "ready"
+                && !projection::has_root_member(tx, generation, "appearancePresets", "id", id)?
+            {
+                pending_appearance_presets.insert(id.clone());
+                lacking.push((key, value));
+            }
+        }
+    }
+
+    if has_root {
+        let added: Vec<&String> = current
+            .appearance_preset
+            .difference(&projected.appearance_preset)
+            .collect();
+        if !added.is_empty() {
+            let mut statement = tx.prepare(
+                "SELECT key FROM lww_units WHERE json_extract(key,'$[0]')='appearance-preset' AND json_extract(key,'$[2]') IN (SELECT value FROM json_each(?1)) ORDER BY key",
+            )?;
+            let keys = statement
+                .query_map(params![serde_json::to_string(&added)?], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for key in keys {
+                let key: UnitKey = wire(key.try_into())?;
+                if !projection::known(&key) {
+                    continue;
+                }
+                let Some((_, value)) = read_unit(tx, &key)? else { continue };
+                if matches!(value, UnitValue::Deleted) || !body_stored(tx, &value)? {
+                    continue;
+                }
+                let p = key.components();
+                if parent_status_in_generation(tx, &key, Some(generation))? == "ready"
+                    && (pending_appearance_presets.contains(&p[1])
+                        || projection::root_member_lacks_field(
+                            tx,
+                            generation,
+                            "appearancePresets",
+                            "id",
+                            &p[1],
+                            &p[2],
+                        )?)
+                {
+                    lacking.push((key, value));
+                }
+            }
+        }
+    }
+
     let mut candidates = BTreeSet::new();
     for (kind, column, now, then) in [
         ("root", 1, &current.root, &projected.root),
@@ -129,7 +211,6 @@ fn lacking_units(tx: &Transaction<'_>, generation: &str, projected: &Projected) 
             candidates.insert(key?);
         }
     }
-    let mut lacking = Vec::new();
     for key in candidates {
         let key: UnitKey = wire(key.try_into())?;
         if !projection::known(&key) {
@@ -144,14 +225,28 @@ fn lacking_units(tx: &Transaction<'_>, generation: &str, projected: &Projected) 
             lacking.push((key, value));
         }
     }
-    Ok(lacking)
+    let needs_appearance_order = has_root
+        && projected.appearance_preset.is_empty()
+        && !current.appearance_preset.is_empty()
+        && read_unit(tx, &unit_key(&["order", "appearancePresets"])?)?
+            .is_some_and(|(_, value)| !matches!(value, UnitValue::Deleted))
+        && (!pending_appearance_presets.is_empty()
+            || !matches!(
+                super::super::root_store::read_field(tx, generation, "appearancePresets")?,
+                super::super::root_store::RootFieldValue::Absent
+            ));
+    Ok((lacking, needs_appearance_order))
 }
 
 /// A backup an earlier build made holds units of fields that build did not share, while its
 /// documents lack them.
 pub(in crate::persistent_store) fn project_replacement_listed_fields(tx: &Transaction<'_>, generation: &str) -> StoreResult<()> {
-    for (key, value) in lacking_units(tx, generation, &Projected::first_release())? {
+    let (pending, needs_appearance_order) = lacking_units(tx, generation, &Projected::first_release())?;
+    for (key, value) in pending {
         projection::apply(tx, generation, &key, &value)?;
+    }
+    if needs_appearance_order {
+        projection::refresh_orders(tx, generation, &[unit_key(&["order", "appearancePresets"])?])?;
     }
     Ok(())
 }
@@ -171,12 +266,15 @@ impl PersistentStore {
             return Ok(());
         }
         let generation = active_generation(&tx)?;
-        let pending = lacking_units(&tx, &generation, &recorded)?;
-        if !pending.is_empty() {
+        let (pending, needs_appearance_order) = lacking_units(&tx, &generation, &recorded)?;
+        if !pending.is_empty() || needs_appearance_order {
             let revision = current_revision(&tx)? + 1;
             super::super::content_change_index::begin_mutation(&tx, &generation, revision, "server")?;
             for (key, value) in &pending {
                 projection::apply(&tx, &generation, key, value)?;
+            }
+            if needs_appearance_order {
+                projection::refresh_orders(&tx, &generation, &[unit_key(&["order", "appearancePresets"])?])?;
             }
             super::super::content_change_index::finish_mutation(&tx)?;
             commit::set_active(&tx, revision, &generation)?;
