@@ -2540,6 +2540,7 @@ fn sweep_message_pages(
     now: i64,
     budget: SweepBudget,
 ) -> StoreResult<Option<bool>> {
+    use super::{MessageSweepPlan, SweepRoots};
     let Some(admission) = admission else {
         return Ok(None);
     };
@@ -2551,15 +2552,31 @@ fn sweep_message_pages(
             let Ok(permit) = admission.file(false) else {
                 return Ok(None);
             };
-            // External commands take the counter before opening their worker
-            // connection under this mutex. Check here on every batch.
+            // Retain file admission across the scan, but let foreground reads and
+            // saves use the store. A stale scan retries on the next idle slice.
+            let scan = with_store_mutex_mut_admitted(state, operation_guard, |store| {
+                if admission.external_active() { return Ok(None); }
+                // A separate reader cannot reconstruct pinned revisions. Only
+                // explicit cleanup should wait for an inline scan of those.
+                if !store.revision_leases.is_empty() {
+                    return Ok((budget == SweepBudget::UntilWrapped).then_some(MessageSweepPlan::Inline));
+                }
+                store.message_root_scan(target, now, expired_marks).map(Some)
+            })?;
+            let prepared = match scan {
+                None => return Ok(None),
+                Some(MessageSweepPlan::Empty) => break,
+                Some(MessageSweepPlan::Scan(scan)) => scan.run()?,
+                Some(MessageSweepPlan::Inline) => SweepRoots::Inline,
+                Some(MessageSweepPlan::Cached) => SweepRoots::Cached,
+            };
             let Some(sweep) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
                 if admission.external_active() { return Ok(None); }
-                if expired_marks {
-                    store.sweep_message_page_objects(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-                } else {
-                    store.continue_message_page_sweep(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-                }.map(Some)
+                let batch = store.sweep_message_page_batch(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT, expired_marks, prepared)?;
+                if batch.is_none() && budget == SweepBudget::UntilWrapped {
+                    return store.sweep_message_page_batch(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT, expired_marks, SweepRoots::Inline);
+                }
+                Ok(batch)
             })? else { return Ok(None); };
             drop(permit);
             expired_marks = sweep.more_due;
@@ -3454,6 +3471,35 @@ mod tests {
         assert!(state.try_admit_renderer_operation().unwrap().is_none());
         drop(maintenance);
         assert!(state.try_admit_renderer_operation().unwrap().is_some());
+    }
+
+    #[test]
+    fn periodic_sweep_drops_a_scan_if_a_read_lease_or_new_reference_arrived() {
+        use super::super::MessageObjectStore::Library;
+        let directory = tempdir().unwrap();
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let body = b"synthetic-orphan";
+        let hash = risunest_sync_wire::hash(body);
+        store.lww_put_object(&hash, body).unwrap();
+        store.sweep_message_page_objects(Library, 1, 1).unwrap();
+        store.invalidate_message_object_roots();
+        let due = store.opened_at_ms + super::super::SUPERSEDED_OBJECT_GRACE_MS;
+        let super::super::MessageSweepPlan::Scan(scan) = store.message_root_scan(Library, due, true).unwrap() else { panic!("expected library scan") };
+        let lease = store.acquire_revision(store.revision().unwrap()).unwrap();
+        assert!(store.sweep_message_page_batch(Library, due, 1, true, scan.run().unwrap()).unwrap().is_none());
+        store.release_revision(&lease.lease).unwrap();
+
+        let super::super::MessageSweepPlan::Scan(scan) = store.message_root_scan(Library, due, true).unwrap() else { panic!("expected library scan") };
+        let scan = scan.run().unwrap();
+        let writer = rusqlite::Connection::open(&store.database_path).unwrap();
+        writer.execute("INSERT INTO external_storage_capture_files VALUES('keep','synthetic-catalog',?1)", [&hash]).unwrap();
+        assert!(store.sweep_message_page_batch(Library, due, 1, true, scan).unwrap().is_none());
+        let state = PersistentStoreState::with_test_store(store);
+        let operation = state.admit_renderer_operation().unwrap();
+        let admission = Arc::new(crate::native_file_jobs::admission::Admission::default());
+        assert_eq!(sweep_message_pages(Some(&admission), &state, &operation, due, SweepBudget::For(std::time::Duration::ZERO)).unwrap(), Some(false));
+        assert_eq!(writer.query_row("SELECT body FROM message_page_objects WHERE hash=?1", [&hash], |r| r.get::<_, Vec<u8>>(0)).unwrap(), body);
+        assert_eq!(writer.query_row("SELECT count(*) FROM message_page_object_marks", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

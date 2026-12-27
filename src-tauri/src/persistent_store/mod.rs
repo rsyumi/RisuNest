@@ -1257,8 +1257,8 @@ pub(crate) struct PersistentStore {
 /// connection has seen a change and the same revision leases are held.
 #[derive(Default)]
 struct MessageObjectRootsCache {
-    library: Option<(MessageObjectRootsToken, message_pages::ObjectRoots, tempfile::TempDir)>,
-    device: Option<(MessageObjectRootsToken, message_pages::ObjectRoots, tempfile::TempDir)>,
+    library: Option<CachedMessageRoots>,
+    device: Option<CachedMessageRoots>,
     #[cfg(test)]
     computed: usize,
 }
@@ -1283,7 +1283,84 @@ impl MessageObjectRootsToken {
     }
 }
 
+type CachedMessageRoots = (MessageObjectRootsToken, message_pages::ObjectRoots, tempfile::TempDir);
+
+struct MessageRootScan {
+    target: MessageObjectStore,
+    instance: String,
+    token: MessageObjectRootsToken,
+    repository: PathBuf,
+    database: PathBuf,
+}
+
+enum MessageSweepPlan {
+    Empty,
+    Inline,
+    Cached,
+    Scan(MessageRootScan),
+}
+
+enum SweepRoots {
+    Inline,
+    Cached,
+    Scanned(MessageObjectStore, String, Box<CachedMessageRoots>),
+}
+
+impl MessageRootScan {
+    fn run(self) -> StoreResult<SweepRoots> {
+        let started = std::time::Instant::now();
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let library = crate::sqlite_open::open_with_flags(&self.database, flags)?;
+        let device = crate::sqlite_open::open_with_flags(
+            self.repository.join("persistent").join(device_store::DEVICE_DATABASE_FILE), flags,
+        )?;
+        library.execute_batch("BEGIN")?;
+        device.execute_batch("BEGIN")?;
+        let objects = match self.target {
+            MessageObjectStore::Library => &library,
+            MessageObjectStore::Device => &device,
+        };
+        let roots = collect_message_roots(self.token, &self.repository, |scratch| {
+            message_pages::object_roots(&library, std::iter::empty(), &device, objects, scratch)
+        })?;
+        crate::slow_log::record_stage("message sweep", "reference scan", started);
+        Ok(SweepRoots::Scanned(self.target, self.instance, Box::new(roots)))
+    }
+}
+
+fn collect_message_roots(
+    token: MessageObjectRootsToken,
+    repository_root: &Path,
+    read: impl FnOnce(Connection) -> StoreResult<message_pages::ObjectRoots>,
+) -> StoreResult<CachedMessageRoots> {
+    let scratch = crate::external_storage::leftovers::managed_scratch(repository_root, "message-roots-")
+        .map_err(|error| StoreError::Store { message: error.to_string() })?;
+    let roots = read(crate::sqlite_open::open(scratch.path().join("roots.sqlite"))?)?;
+    Ok((token, roots, scratch))
+}
+
 impl MessageObjectRootsCache {
+    fn slot(&mut self, target: MessageObjectStore) -> &mut Option<CachedMessageRoots> {
+        match target {
+            MessageObjectStore::Library => &mut self.library,
+            MessageObjectStore::Device => &mut self.device,
+        }
+    }
+
+    // Compare on the original connections inside the sweep transaction. SQLite
+    // data_version values from different connections cannot be compared.
+    fn accept(&mut self, target: MessageObjectStore, token: &MessageObjectRootsToken, instance: &str, roots: SweepRoots) -> bool {
+        match roots {
+            SweepRoots::Inline => true,
+            SweepRoots::Cached => self.slot(target).as_ref().is_some_and(|entry| &entry.0 == token),
+            SweepRoots::Scanned(source, owner, entry) => {
+                if source != target || owner != instance || &entry.0 != token { return false; }
+                *self.slot(target) = Some(*entry);
+                true
+            }
+        }
+    }
+
     fn roots(
         &mut self,
         target: MessageObjectStore,
@@ -1291,22 +1368,12 @@ impl MessageObjectRootsCache {
         repository_root: &Path,
         read: impl FnOnce(Connection) -> StoreResult<message_pages::ObjectRoots>,
     ) -> StoreResult<&message_pages::ObjectRoots> {
-        let slot = match target {
-            MessageObjectStore::Library => &mut self.library,
-            MessageObjectStore::Device => &mut self.device,
-        };
-        let current = match slot.take() {
-            Some((cached, roots, scratch)) if cached == token => (cached, roots, scratch),
-            _ => {
-                let scratch = crate::external_storage::leftovers::managed_scratch(repository_root, "message-roots-")
-                    .map_err(|error| StoreError::Store { message: error.to_string() })?;
-                let roots = read(crate::sqlite_open::open(scratch.path().join("roots.sqlite"))?)?;
-                #[cfg(test)]
-                { self.computed += 1; }
-                (token, roots, scratch)
-            }
-        };
-        Ok(&slot.insert(current).1)
+        if self.slot(target).as_ref().is_none_or(|entry| entry.0 != token) {
+            *self.slot(target) = Some(collect_message_roots(token, repository_root, read)?);
+            #[cfg(test)]
+            { self.computed += 1; }
+        }
+        Ok(&self.slot(target).as_ref().unwrap().1)
     }
 
     /// Moves the counters of roots that were current when the sweep began past
@@ -3720,25 +3787,47 @@ impl PersistentStore {
     /// native file admission so no replacement runs meanwhile. Copies of the
     /// deleted objects in the other store are marked with the short grace before
     /// the deletion commits, so a failed mark leaves the deletion to a later pass.
+    #[cfg(test)]
     pub(crate) fn sweep_message_page_objects(
         &mut self,
         target: MessageObjectStore,
         now_ms: i64,
         limit: usize,
     ) -> StoreResult<message_pages::ObjectSweep> {
-        self.sweep_message_page_batch(target, now_ms, limit, true)
+        self.sweep_message_page_batch(target, now_ms, limit, true, SweepRoots::Inline)
+            .map(|result| result.expect("inline sweep always has current roots"))
     }
 
-    /// The next batch of a pass that `sweep_message_page_objects` began. The
-    /// pass already visited the marks past their grace, so this batch visits
-    /// only the objects after the cursor.
-    pub(crate) fn continue_message_page_sweep(
+    fn message_root_scan(
         &mut self,
         target: MessageObjectStore,
         now_ms: i64,
-        limit: usize,
-    ) -> StoreResult<message_pages::ObjectSweep> {
-        self.sweep_message_page_batch(target, now_ms, limit, false)
+        expired_marks: bool,
+    ) -> StoreResult<MessageSweepPlan> {
+        debug_assert!(self.revision_leases.is_empty());
+        let Ok(device) = &self.device_store else { return Ok(MessageSweepPlan::Empty); };
+        if expired_marks && target == MessageObjectStore::Device {
+            external_lww::expire_proofs(device.connection(), now_ms)?;
+        }
+        // An empty device store need not walk the entire library's references.
+        let db = match target {
+            MessageObjectStore::Library => &self.connection,
+            MessageObjectStore::Device => device.connection(),
+        };
+        let work: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_page_objects)
+                 OR EXISTS(SELECT 1 FROM message_page_object_marks)
+                 OR EXISTS(SELECT 1 FROM message_page_sweep_cursor)", [], |row| row.get(0),
+        )?;
+        if !work { return Ok(MessageSweepPlan::Empty); }
+        let token = MessageObjectRootsToken::read(&self.connection, device.connection(), Vec::new())?;
+        if self.message_object_roots.slot(target).as_ref().is_some_and(|entry| entry.0 == token) {
+            return Ok(MessageSweepPlan::Cached);
+        }
+        Ok(MessageSweepPlan::Scan(MessageRootScan {
+            target, token, instance: self.gc_instance.clone(),
+            database: self.database_path.clone(), repository: self.repository_root.clone(),
+        }))
     }
 
     fn sweep_message_page_batch(
@@ -3747,9 +3836,10 @@ impl PersistentStore {
         now_ms: i64,
         limit: usize,
         expired_marks: bool,
-    ) -> StoreResult<message_pages::ObjectSweep> {
+        prepared: SweepRoots,
+    ) -> StoreResult<Option<message_pages::ObjectSweep>> {
         let Ok(device) = self.device_store.as_mut() else {
-            return Ok(message_pages::ObjectSweep { wrapped: true, ..Default::default() });
+            return Ok(Some(message_pages::ObjectSweep { wrapped: true, ..Default::default() }));
         };
         let mut lease_ids: Vec<String> = self.revision_leases.keys().cloned().collect();
         lease_ids.sort();
@@ -3760,8 +3850,9 @@ impl PersistentStore {
             .max(self.opened_at_ms.saturating_sub(1));
         if target == MessageObjectStore::Device {
             let transaction = device.transaction()?;
-            if expired_marks { external_lww::expire_proofs(&transaction, now_ms)?; }
+            if expired_marks && matches!(prepared, SweepRoots::Inline) { external_lww::expire_proofs(&transaction, now_ms)?; }
             let token = MessageObjectRootsToken::read(&self.connection, &transaction, lease_ids)?;
+            if !self.message_object_roots.accept(target, &token, &self.gc_instance, prepared) { return Ok(None); }
             let before = token.changes;
             let roots = self.message_object_roots.roots(target, token, &self.repository_root, |scratch| {
                 message_pages::object_roots(&self.connection, leases, &transaction, &transaction, scratch)
@@ -3779,12 +3870,13 @@ impl PersistentStore {
             mark_other_copies(&self.connection, &deleted, now_ms)?;
             transaction.commit()?;
             self.message_object_roots.committed(before, &self.connection, device.connection());
-            return Ok(sweep);
+            return Ok(Some(sweep));
         }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let token = MessageObjectRootsToken::read(&transaction, device.connection(), lease_ids)?;
+        if !self.message_object_roots.accept(target, &token, &self.gc_instance, prepared) { return Ok(None); }
         let before = token.changes;
         let roots = self.message_object_roots.roots(target, token, &self.repository_root, |scratch| {
             message_pages::object_roots(&transaction, leases, device.connection(), &transaction, scratch)
@@ -3802,7 +3894,7 @@ impl PersistentStore {
         mark_other_copies(device.connection(), &deleted, now_ms)?;
         transaction.commit()?;
         self.message_object_roots.committed(before, &self.connection, device.connection());
-        Ok(sweep)
+        Ok(Some(sweep))
     }
 
     /// How many times a message object sweep read its roots.
