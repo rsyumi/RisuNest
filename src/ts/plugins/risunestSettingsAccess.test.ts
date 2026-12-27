@@ -199,6 +199,44 @@ describe('settings by key', { timeout: 60_000 }, () => {
         }
     })
 
+    it('keeps explicitly written colors when capturing and editing a custom appearance preset', async () => {
+        const { settings, stored, live, flush } = await openSettings('settings-appearance-custom')
+        const { colorSchemePresets } = await import('../gui/colorscheme')
+        const { ensureAppearancePresets } = await import('../gui/appearancePresets')
+        const custom = { ...colorSchemePresets.dark, bgcolor: '#123456' }
+        const explicit = { ...custom, bgcolor: '#abcdef' }
+        await settings.writeSettings({ colorSchemeName: 'custom', customColorScheme: custom, colorScheme: explicit })
+        const [preset] = ensureAppearancePresets(live())
+        expect(preset.colorScheme).toEqual(explicit)
+        await flush()
+
+        const edited = { ...explicit, bgcolor: '#445566' }
+        await expect(settings.writeSettings({ colorScheme: edited })).resolves.toEqual({ status: 'applied' })
+        expect(live()).toMatchObject({ colorScheme: edited, customColorScheme: custom })
+        expect((await stored()).appearancePresets).toMatchObject([{ colorScheme: edited, customColorScheme: custom }])
+        expect(document.documentElement.style.getPropertyValue('--risu-theme-bgcolor')).toBe(edited.bgcolor)
+    })
+
+    it('uses the active preset to resolve color changes after an older client changes the root colors', async () => {
+        const { settings, live, flush, stored, receiveRemoteUnits } = await openSettings('settings-appearance-legacy')
+        const { colorSchemePresets } = await import('../gui/colorscheme')
+        const { createAppearancePreset } = await import('../gui/appearancePresets')
+        live().appearancePresets = [createAppearancePreset('First'), createAppearancePreset('Second')]
+        live().appearancePresetId = 1
+        await flush()
+        await settings.writeSettings({ colorSchemeName: 'light' })
+
+        await receiveRemoteUnits('legacy-name', [{ key: '["root","colorSchemeName"]', type: 'set', value: 'custom' }])
+        const custom = { ...colorSchemePresets.dark, bgcolor: '#123456' }
+        await settings.writeSettings({ customColorScheme: custom })
+        expect(live()).toMatchObject({ colorSchemeName: 'light', colorScheme: colorSchemePresets.light, customColorScheme: custom })
+
+        await receiveRemoteUnits('legacy-colors', [{ key: '["root","customColorScheme"]', type: 'set', value: colorSchemePresets.dark }])
+        await settings.writeSettings({ colorSchemeName: 'custom' })
+        expect(live()).toMatchObject({ colorScheme: custom, customColorScheme: custom })
+        expect((await stored()).appearancePresets).toMatchObject([{}, { colorScheme: custom, customColorScheme: custom }])
+    })
+
     it('changes the colors with the scheme name and with the custom colors, as the settings screen does', async () => {
         const { settings, stored } = await openSettings('settings-color-scheme')
         const { colorSchemePresets } = await import('../gui/colorscheme')

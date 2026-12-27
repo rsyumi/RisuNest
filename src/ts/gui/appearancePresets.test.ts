@@ -351,6 +351,7 @@ describe('appearancePresets', () => {
         expect(imported.guiHTML).toBe('<main>{{slot}}</main>')
         expect(imported.customCSS).toBe('.card { border-radius: 8px; }')
         expect(imported.customColorScheme.bgcolor).toBe('#101010')
+        expect(imported.colorScheme.bgcolor).toBe('#101010')
         expect(imported.radiusScale).toBe(0.75)
         expect(imported.textScreenColor).toBe('#121212')
         expect(imported.roundIcons).toBe(true)

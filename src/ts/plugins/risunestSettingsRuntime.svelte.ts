@@ -2,8 +2,8 @@ import { storedLanguage, UI_LANGUAGES } from 'src/lang/uiLanguages'
 import { alertError } from '../alert'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { DBState } from '../stores.svelte'
-import { commitPreparedUnitIntent, flushPendingDataLocally } from '../storage/persistentDataRuntime.svelte'
-import { readRootSelection } from '../storage/storeSelectors'
+import { commitPreparedUnitIntent, flushPendingDataLocally, getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
+import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { loadRisunestSettingDescriptions } from './risunestSettingDescriptions'
 import type { RisunestSettingsDependencies } from './risunestSettingsAccess'
 
@@ -61,15 +61,20 @@ type ColorSchemeModule = typeof import('../gui/colorscheme')
 
 // The colors the app paints with follow the scheme name, and the custom colors while the custom
 // scheme is chosen, as the settings screen sets them together. A written `colorScheme` wins.
-// `stored` is the root the changes queued before this one left.
-function colorSchemeFollowing(values: readonly (readonly [string, unknown])[], stored: Record<string, unknown>,
-    { colorSchemePresets, defaultColorScheme }: ColorSchemeModule): [string, unknown][] {
+async function colorSchemeFollowing(values: readonly (readonly [string, unknown])[], reader: ScopedRevisionReader,
+    { colorSchemePresets, defaultColorScheme }: ColorSchemeModule): Promise<[string, unknown][]> {
     const written = new Map(values)
     if (written.has('colorScheme')) return []
-    const name = written.has('colorSchemeName') ? written.get('colorSchemeName') : stored['colorSchemeName']
-    if (!written.has('colorSchemeName') && !(written.has('customColorScheme') && name === 'custom')) return []
+    // Resolve the unwritten setting from the active preset at this attempt's revision, as patchDatabase does.
+    const setting = async (key: 'colorSchemeName' | 'customColorScheme') => {
+        if (written.has(key)) return written.get(key)
+        const elsewhere = await getPersistentDataRuntime().readSettingsChangedElsewhere(reader, [key])
+        return Object.hasOwn(elsewhere, key) ? elsewhere[key] : DBState.db[key]
+    }
+    const name = await setting('colorSchemeName')
+    if (!written.has('colorSchemeName') && name !== 'custom') return []
     const scheme = name === 'custom'
-        ? (written.has('customColorScheme') ? written.get('customColorScheme') : stored['customColorScheme']) ?? defaultColorScheme
+        ? await setting('customColorScheme') ?? defaultColorScheme
         : colorSchemePresets[name as keyof typeof colorSchemePresets]
     return [['colorScheme', safeStructuredClone(scheme)]]
 }
@@ -105,9 +110,7 @@ export const productionRisunestSettingsDependencies: RisunestSettingsDependencie
             ? await import('../gui/colorscheme') : null
         let committed: readonly (readonly [string, unknown])[] = values
         await commitPreparedUnitIntent(reason, async (reader) => {
-            // Decided in the save queue, so a change called earlier is already in the stored root.
-            const stored = colors && (await readRootSelection(reader, { fields: ['colorSchemeName', 'customColorScheme'] })).fields
-            committed = colors && stored ? [...values, ...colorSchemeFollowing(values, stored, colors)] : values
+            committed = colors ? [...values, ...await colorSchemeFollowing(values, reader, colors)] : values
             return {
                 unitMutations: committed.map(([key, value]) => ({ key: JSON.stringify(['root', key]), type: 'set' as const, value })),
                 conversations: [],

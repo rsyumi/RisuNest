@@ -314,7 +314,9 @@ export function createAppearancePreset(
     source: Partial<AppearancePresetStateLike> & { id?: unknown } = {},
 ): AppearancePreset {
     const colorSchemeName = asString(source.colorSchemeName, 'default')
-    const colorScheme = normalizeColorScheme(source.colorScheme, DEFAULT_COLOR_SCHEME)
+    const colorScheme = normalizeColorScheme(
+        colorSchemeName === 'custom' && !isRecord(source.colorScheme) ? source.customColorScheme : source.colorScheme,
+    )
     const customColorScheme = normalizeColorScheme(
         source.customColorScheme,
         colorSchemeName === 'custom' ? colorScheme : DEFAULT_COLOR_SCHEME,
@@ -328,7 +330,7 @@ export function createAppearancePreset(
         waifuWidth: asFiniteNumber(source.waifuWidth, 100),
         waifuWidth2: asFiniteNumber(source.waifuWidth2, 100),
         colorSchemeName,
-        colorScheme: colorSchemeName === 'custom' ? safeStructuredClone(customColorScheme) : colorScheme,
+        colorScheme,
         customColorScheme,
         textTheme: asString(source.textTheme, 'standard'),
         customTextTheme: normalizeCustomTextTheme(source.customTextTheme),
