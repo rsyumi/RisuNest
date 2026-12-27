@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from './platform'
+import { isTauri, isTauriAndroid } from './platform'
+import { isPageHidden, subscribePageVisibility } from './pageVisibility'
 
 export type GenerationDiagnosticPhase =
     | 'send-admitted' | 'history-materialization' | 'prompt-preparation'
@@ -141,8 +142,10 @@ export function createGenerationDiagnostics(options: {
     let operationSequence = 0
     let eventSequence = 0
     const reportedLoads = new Set<LoadStage>()
-    let lastVisibilityChange = -1
-    let offscreen = false
+    let lastInterruption = -1
+    let pageHidden = false
+    let background = false
+    let frozen = false
     // Startup runs before the native handshake returns, so its operation events wait for it.
     let pendingOperations: Record<string, unknown>[] = []
     let started = false
@@ -212,6 +215,16 @@ export function createGenerationDiagnostics(options: {
         startDocument(): void {
             if (!active() || started) return
             started = true
+            if (options.signal && typeof document !== 'undefined') {
+                pageHidden = isPageHidden()
+                const unsubscribe = subscribePageVisibility(() => {
+                    const hidden = isPageHidden()
+                    if (pageHidden === hidden) return
+                    pageHidden = hidden
+                    lastInterruption = now()
+                })
+                options.signal.addEventListener('abort', unsubscribe, { once: true })
+            }
             void handshake()
         },
         generation(): GenerationDiagnosticTrace {
@@ -246,16 +259,24 @@ export function createGenerationDiagnostics(options: {
             }
         },
         lifecycle(event: GenerationLifecycleEvent, trimLevel?: number): void {
-            if (event === 'stop' || event === 'background' || event === 'freeze') {
-                offscreen = true
-            } else if (offscreen && (event === 'start' || event === 'active' || event === 'resume')) {
-                offscreen = false
-                lastVisibilityChange = now()
+            // A desktop session-end flush has no matching start if logout is cancelled.
+            if (event === 'stop' && !isTauriAndroid) {
+                lastInterruption = now()
+            } else if (event === 'stop' || event === 'background') {
+                background = true
+            } else if (background && (event === 'start' || event === 'active')) {
+                background = false
+                lastInterruption = now()
+            } else if (event === 'freeze') {
+                frozen = true
+            } else if (frozen && event === 'resume') {
+                frozen = false
+                lastInterruption = now()
             }
             send({ kind: 'lifecycle', event, ...(trimLevel === undefined ? {} : { trimLevel }) })
         },
         loadFinished(stage: LoadStage, start: number, timing?: { boot: [number, number, number, number] } | { sourceReady: number }): void {
-            if (!active() || offscreen || start <= lastVisibilityChange || reportedLoads.has(stage)) return
+            if (!active() || pageHidden || background || frozen || start <= lastInterruption || reportedLoads.has(stage)) return
             const durationMs = Math.round(now() - start)
             if (durationMs < (stage === 'startup' ? 3000 : 1000)) return
             reportedLoads.add(stage)

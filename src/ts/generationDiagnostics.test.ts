@@ -21,9 +21,9 @@ describe('generation diagnostic boundary', () => {
         diagnostics.loadFinished('character-image', 4950, { sourceReady: 4955 })
         diagnostics.loadFinished('character-image', 3000, { sourceReady: 3150 })
         diagnostics.loadFinished('character-image', 2000, { sourceReady: 2010 })
-        diagnostics.lifecycle('stop')
+        diagnostics.lifecycle('background')
         time = 25_000
-        diagnostics.lifecycle('start')
+        diagnostics.lifecycle('active')
         diagnostics.loadFinished('chat-rows', 4800)
         time += 1500
         diagnostics.loadFinished('chat-rows', 25_001)
@@ -32,6 +32,56 @@ describe('generation diagnostic boundary', () => {
             { kind: 'slow-load', stage: 'character-image', durationMs: 2000, sourceMs: 150 },
             { kind: 'slow-load', stage: 'chat-rows', durationMs: 1499 },
         ])
+    })
+
+    it.each([
+        ['Windows NT 10.0', 2500],
+        ['Linux x86_64', 2500],
+        ['Linux; Android 16', 1900],
+    ] as const)('excludes hidden loads and handles stop on %s', async (platform, firstOpenMs) => {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+        vi.stubGlobal('__TAURI_INTERNALS__', {})
+        vi.stubGlobal('navigator', { userAgent: `Mozilla/5.0 (${platform})` })
+        const lifetime = new AbortController()
+        const loads: unknown[] = []
+        let time = 0
+        try {
+            vi.resetModules()
+            const { createGenerationDiagnostics } = await import('./generationDiagnostics')
+            const diagnostics = createGenerationDiagnostics({
+                enabled: true, signal: lifetime.signal, now: () => time,
+                invoke: async (_, args) => {
+                    const event = args.event as Record<string, unknown>
+                    if (event.kind === 'slow-load') loads.push([event.stage, event.durationMs])
+                    return 1
+                },
+            })
+            diagnostics.startDocument()
+            await Promise.resolve()
+            visibility.mockReturnValue('hidden')
+            document.dispatchEvent(new Event('visibilitychange'))
+            time = 10_000
+            diagnostics.loadFinished('character-image', 100)
+            visibility.mockReturnValue('visible')
+            document.dispatchEvent(new Event('visibilitychange'))
+            diagnostics.loadFinished('character-open', 50)
+            time = 12_000
+            diagnostics.loadFinished('character-image', 10_100)
+            diagnostics.lifecycle('stop')
+            time = 15_000
+            diagnostics.loadFinished('character-open', 11_000)
+            diagnostics.loadFinished('character-open', 12_500)
+            // Android returns with start. A cancelled desktop logout sends no follow-up.
+            if (platform.includes('Android')) diagnostics.lifecycle('start')
+            time = 17_000
+            diagnostics.loadFinished('character-open', 15_100)
+            expect(loads).toEqual([['character-image', 1900], ['character-open', firstOpenMs]])
+        } finally {
+            lifetime.abort()
+            visibility.mockRestore()
+            vi.unstubAllGlobals()
+            vi.resetModules()
+        }
     })
 
     it('drops early events and correlates later events with the native document and generation', async () => {
