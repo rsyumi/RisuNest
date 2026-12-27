@@ -462,7 +462,7 @@ test.describe('lore pages by touch', () => {
             await page.waitForTimeout(40)
         }
         await expect(pagerText(page)).toContainText('2 / 3')
-        await page.waitForTimeout(250)
+        // Leave the repeat zone before waiting for the rows to settle, as in settleOn.
         const pass = await center(itemButton(page, 'Item 100'))
         for (let step = 1; step <= 6; step++) {
             await touch('touchMove', pass.x, edge.y + (pass.y - edge.y) * step / 6)
@@ -475,6 +475,7 @@ test.describe('lore pages by touch', () => {
             await page.waitForTimeout(60)
         }
         await page.waitForTimeout(250)
+        await expect(pagerText(page)).toContainText('2 / 3')
         await touch('touchEnd', 0, 0)
         await expect.poll(async () => (await position(page, 'Item 70')) - (await position(page, 'Item 0'))).toBe(1)
         expect(errors).toEqual([])
