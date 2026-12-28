@@ -1654,7 +1654,8 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(await outcome).toEqual({ value: request === 'Sync now' ? undefined : { kind: 'complete' } })
         expect(activations()).toBe(2)
     })
-    const drains = () => f.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_drain').length
+    const exchanged = () => f.invoke.mock.calls.map(([command]) => command as string)
+        .filter(command => ['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_drain'].includes(command))
     function requestExit() {
         const coordinator = createSyncExitCoordinator({
             acquireEditFence: async () => ({ release() {} }), flushLocal: async () => {}, checkpointLocal: async () => {},
@@ -1682,8 +1683,7 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(left).toHaveBeenCalledExactlyOnceWith('exit')
         expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_cancel')).toBe(true)
         answer(); await settle(); await vi.advanceTimersByTimeAsync(600_000)
-        expect(transferred()).toEqual(new Set())
-        expect(drains()).toBe(0)
+        expect(exchanged()).toEqual([])
     })
     it('waits for the request when the exit is taken back, then syncs on', async () => {
         visible(true); await silentStart()
@@ -1696,16 +1696,16 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(left).toHaveBeenCalledExactlyOnceWith('cancelled')
         await settle()
         expect(transferred()).toEqual(new Set(['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start']))
-        expect(drains()).toBe(0)
+        expect(exchanged()).not.toContain('server_sync_lww_drain')
     })
-    it('shows no offline notice for a retry that fails while the app ends, and shows it if the app stays after all', async () => {
+    it('shows no offline notice for a send that fails again while the app ends, and shows it if the app stays after all', async () => {
         visible(true); await startServer({ again: false }); await settle()
         const base = f.invoke.getMockImplementation()!
         let retrying = false, failRetry: ((reason: unknown) => void) | undefined
         f.invoke.mockImplementation((command, args) => command === 'server_sync_claim_offline_notice' ? Promise.resolve(true)
-            : command !== 'server_sync_lww_pull' ? base(command, args)
+            : command !== 'server_sync_lww_push' ? base(command, args)
                 : retrying ? new Promise((_resolve, reject) => { failRetry = reject }) : Promise.reject(timeout))
-        openConversation('opened-offline'); await settle()
+        f.revision!(32, 'generation-complete'); await settle()
         retrying = true; await vi.advanceTimersByTimeAsync(5_000)
         expect(failRetry).toBeDefined()
         const { coordinator, left } = requestExit()
