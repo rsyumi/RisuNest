@@ -24,8 +24,8 @@
     export function growInput(height: number) {
         input = height
     }
-    export function jumpToLatest() {
-        return chats.jumpToLatestMessage()
+    export function jump(to: number | 'latest message' | 'bottom') {
+        return to === 'bottom' ? chats.jumpToBottom() : to === 'latest message' ? chats.jumpToLatestMessage() : chats.jumpTo(to)
     }
 </script>
 {#if !away}

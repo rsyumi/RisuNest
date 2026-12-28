@@ -18,12 +18,12 @@ const wheelRest = (page: Page) => page.evaluate(() => new Promise<void>(resolve 
 }))
 
 /** Opens the chat and scrolls up, which ends the time in which the list stays at its end by itself. */
-async function open(page: Page, query = '') {
+async function open(page: Page, query = '', last = 29) {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width: 800, height: 700 })
     await page.goto(`/chatPlace.html${query}`)
-    await expect(page.locator('[data-message="29"]')).toHaveText('300')
+    await expect(page.locator(`[data-message="${last}"]`)).toHaveText(/^300/)
     // A height that changes while WebKit goes on after a turn of the wheel ends that turn.
     await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
     await page.mouse.move(400, 300)
@@ -65,7 +65,7 @@ for (const reader of ['last message', 'message before the last one']) test(`a re
     const errors = await open(page)
     await page.evaluate(() => window.chatPlace.replaceLast('reply', 1500))
     await expect(page.locator('[data-message="29"]')).toHaveText('1500')
-    await page.evaluate(() => window.chatPlace.jumpToLatest())
+    await page.evaluate(() => window.chatPlace.jump('latest message'))
     if (reader !== 'last message') {
         await page.mouse.wheel(0, -200)
         await expect.poll(() => top(page, 29)).toBeGreaterThan(100)
@@ -263,7 +263,7 @@ for (const to of ['another chat', 'another screen']) for (const comes of [false,
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width: 800, height: 700 })
-    await page.goto('/chatPlace.html?slow&picture=29')
+    await page.goto('/chatPlace.html?slow=last&picture=29')
     const last = page.locator('[data-message="29"]')
     await expect(last).toHaveText('60+1500')
     await drawn(page)
@@ -286,22 +286,62 @@ for (const to of ['another chat', 'another screen']) for (const comes of [false,
     expect(errors).toEqual([])
 })
 
-for (const to of ['another chat', 'another screen']) for (const comes of ['', 'another one', 'another last one']) test(`a chat that was left above its end for ${to} opens at its place while its messages are drawn${comes && ` and ${comes} comes`}`, async ({ page }) => {
+// Nobody has read the message that it replaces.
+for (const to of ['another chat', 'another screen']) test(`a chat that was left at its end for ${to} opens at its end when its last message is swiped to a long one before it is drawn`, async ({ page }) => {
+    const errors = await open(page, '?slow=last')
+    await scrollToEnd(page)
+    await page.evaluate(() => window.chatPlace.holdLast())
+    await awayAndBack(page, to)
+    await expect(page.locator('[data-message="28"]')).toHaveText('300')
+    await page.evaluate(() => window.chatPlace.replaceLast('reply', 900))
+    await wheelRest(page)
+    await page.evaluate(() => window.chatPlace.drawLast())
+    await expect(page.locator('[data-message="29"]')).toHaveText('900')
+    await drawn(page)
+    expect(await position(page)).toBe(0)
+    expect(errors).toEqual([])
+})
+
+for (const to of ['another chat', 'another screen']) for (const { read, up, comes } of [
+    { read: 27, up: 1800, comes: '' }, { read: 27, up: 1800, comes: 'another one' }, { read: 27, up: 1800, comes: 'another last one' },
+    { read: 29, up: 500, comes: '' }, { read: 29, up: 500, comes: 'another one' },
+]) test(`a chat that was left above its end for ${to} opens at its place in message ${read} while its messages are drawn${comes && ` and ${comes} comes`}`, async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     await page.setViewportSize({ width: 800, height: 700 })
-    await page.goto('/chatPlace.html?slow&picture=29')
+    await page.goto('/chatPlace.html?slow=last&picture=29')
     await drawn(page)
     await page.mouse.move(400, 300)
-    await page.mouse.wheel(0, -1800)
-    await expect.poll(() => position(page)).toBeLessThan(-1700)
+    await page.mouse.wheel(0, -up)
+    await expect.poll(() => position(page)).toBeLessThan(100 - up)
     await wheelRest(page)
-    const place = await top(page, 27)
+    const place = await top(page, read)
     await awayAndBack(page, to)
     if (comes) await page.evaluate(comes => comes === 'another one' ? window.chatPlace.append('reply', 900) : window.chatPlace.replaceLast('reply', 900), comes)
-    await expect(page.locator('[data-message="27"]')).toHaveText('300')
+    await expect(page.locator(`[data-message="${read}"]`)).toHaveCount(1)
     await drawn(page)
-    expect(Math.abs(await top(page, 27) - place)).toBeLessThanOrEqual(1)
+    expect(Math.abs(await top(page, read) - place)).toBeLessThanOrEqual(1)
+    expect(errors).toEqual([])
+})
+
+for (const to of ['latest message', 'bottom'] as const) for (const order of ['last', 'first']) test(`a jump from far above to the ${to} ends at the end of the chat while the messages there are drawn, the last one ${order}, and grow`, async ({ page }) => {
+    const errors = await open(page, `?many&slow=${order}`, 119)
+    await page.evaluate(() => window.chatPlace.jump(5))
+    await drawn(page)
+    expect(await position(page)).toBeLessThan(-10_000)
+    await page.evaluate(to => window.chatPlace.jump(to), to)
+    await expect(page.locator('[data-message="119"]')).toHaveCount(1)
+    await drawn(page)
+    expect(await position(page)).toBe(0)
+    expect(errors).toEqual([])
+})
+
+for (const order of ['last', 'first']) test(`a jump into the middle of a long chat shows its message where it was put while the messages around it are drawn, the last one ${order}, and grow`, async ({ page }) => {
+    const errors = await open(page, `?many&slow=${order}`, 119)
+    await page.evaluate(() => window.chatPlace.jump(50))
+    const place = await top(page, 50)
+    await drawn(page)
+    expect(Math.abs(await top(page, 50) - place)).toBeLessThanOrEqual(1)
     expect(errors).toEqual([])
 })
 
@@ -350,7 +390,7 @@ for (const { name, height, from } of [
         await expect(last).toHaveText(String(height))
         await page.mouse.wheel(0, height)
         await expect.poll(() => position(page)).toBe(0)
-    } else await page.evaluate(() => window.chatPlace.jumpToLatest())
+    } else await page.evaluate(() => window.chatPlace.jump('latest message'))
     const start = Math.max(0, await top(page, 29))
     await page.evaluate(() => window.chatPlace.replaceLast('reply'))
     await expect(last).toHaveCount(0)

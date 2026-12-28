@@ -3289,6 +3289,43 @@ describe('Chats imperative mount lifecycle', () => {
             expect(scrollParent.scrollTop).toBe(up === 0 ? 0 : last === 200 ? -up - 400 : -up - 300)
         })
 
+        // A browser can also move the list for a new height after a correction for it.
+        test.each([
+            { who: 'the browser', last: 0, after: 500, top: -800 }, { who: 'the reader', last: 0, after: 100, top: -1000 },
+            { who: 'the reader', last: 400, after: 500, top: -1000 },
+        ])('counts a move $after ms after a turn of the wheel that went on for $last ms as one of $who', async ({ last, after, top }) => {
+            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            let height = 20_000
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            const start = performance.now(), clock = vi.spyOn(performance, 'now').mockReturnValue(start)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+            await scroll(-200)
+            clock.mockReturnValue(start + last)
+            await scroll(-100)
+            await commit(messages => { messages.splice(3, 1) })
+            clock.mockReturnValue(start + after)
+            height += 500
+            grow(197, 600)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(-800)
+            await scroll(-200)
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
+        test.each(['jumpToLatestMessage', 'jumpToBottom'] as const)('is the end of the chat after %s while a message above gets its height', async (jump) => {
+            const { scrollParent, settle, grow } = await reopen({ os: 'windows' })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance)[jump]()
+            expect(scrollParent.scrollTop).toBe(0)
+            grow(197, 600)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(0)
+        })
+
         test('is the end of the chat again a second after another last message', async () => {
             const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
             await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
