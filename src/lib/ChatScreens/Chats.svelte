@@ -308,8 +308,9 @@
     let resizeObserver: ResizeObserver | null = null
     let scrollContainer: HTMLElement | null = null
     let lastScrollTop = 0
-    /** How high the content of the list was at `lastScrollTop`. */
+    /** How high the content of the list and its view were at `lastScrollTop`. */
     let lastScrollHeight = 0
+    let lastViewHeight = 0
     let heightChanges: { list: number, rows: number, until: number }[] = []
     /**
      * The `positionGeneration` in which rows were drawn again, a new last message came, a chat was opened again at its place
@@ -1006,9 +1007,14 @@
 
     function notePosition(): void {
         lastScrollTop = scrollPosition()
-        const height = scrollContainer?.scrollHeight ?? 0
-        noteHeightChange(Math.abs(height - lastScrollHeight), 0)
-        lastScrollHeight = height
+        noteHeightChange(newHeightChange(), 0)
+        lastScrollHeight = scrollContainer?.scrollHeight ?? 0
+        lastViewHeight = scrollContainer?.clientHeight ?? 0
+    }
+
+    /** How much the content and the view, which the keyboard changes, grew or shrank since the last noted position. */
+    function newHeightChange(): number {
+        return Math.abs((scrollContainer?.scrollHeight ?? 0) - lastScrollHeight) + Math.abs((scrollContainer?.clientHeight ?? 0) - lastViewHeight)
     }
 
     function noteHeightChange(list: number, rows: number): void {
@@ -1025,7 +1031,7 @@
      */
     function heightMove(): number {
         const now = performance.now()
-        let ofList = Math.abs((scrollContainer?.scrollHeight ?? 0) - lastScrollHeight)
+        let ofList = newHeightChange()
         let ofRows = 0
         for (const { list, rows, until } of heightChanges) {
             if (now > until) continue

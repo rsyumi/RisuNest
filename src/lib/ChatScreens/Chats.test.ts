@@ -3216,12 +3216,15 @@ describe('Chats imperative mount lifecycle', () => {
 
         test.each([
             { name: 'the browser moves the list for it', by: -60, moved: 0 },
+            { name: 'the browser moves the list for the keyboard', keyboard: 320, by: -320, moved: 0 },
             // The search of the browser, a selection drawn upwards or a screen reader gives no other sign.
             { name: 'somebody scrolls farther than that', by: -500, moved: 500 },
-        ])('moves by $moved px when a message grows by 60 px and $name', async ({ by, moved }) => {
+        ])('moves by $moved px when a message grows by 60 px and $name', async ({ keyboard = 0, by, moved }) => {
             const { row, settle, scroll, grow, place, offset } = await reopen({ os: 'windows' })
             await settle(index => index > 100, () => [101, 102, 103].every(index => !row(index)!.dataset.chatHeightPending))
             grow(103, 160)
+            const list = target.querySelector<HTMLElement>('.scroll-parent')!
+            vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(list.clientHeight + keyboard)
             await scroll(by)
             await nextFrame()
             await nextFrame()
