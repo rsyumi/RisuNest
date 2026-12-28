@@ -12,7 +12,7 @@ import {
 } from './storage/persistentDataRuntime'
 import type { Chat, Database, Message } from './storage/database.svelte'
 import { IndexedDbPersistentDataStore } from './storage/indexedDbPersistentDataStore'
-import { RevisionConflictError } from './storage/persistentDataStore'
+import { RevisionConflictError, type PersistentDataStore } from './storage/persistentDataStore'
 import { createCapturedConversationBranch } from './chatBranchUi'
 
 function message(data: string, chatId?: string): Message {
@@ -350,6 +350,53 @@ describe('captured conversation branch UI', () => {
         })).resolves.toBe(false)
 
         expect(await harness.store.readConversation('char-a', 'branch-id')).toBeNull()
+    })
+
+    it.each(['before', 'after'])('copies the messages again when a page arrives %s they are read', async (when) => {
+        const harness = await createHarness(`captured-branch-page-${when}`)
+        const { runtime } = harness
+        const store: PersistentDataStore = harness.store
+        const received = [message('other', 'other'), message('received', 'received')]
+        store.lwwStageReceive = async () => undefined
+        store.lwwFinishReceive = async () => undefined
+        store.lwwApplyReceive = async () => {
+            const { revision } = await store.commit({
+                expectedRevision: runtime.revision,
+                conversations: [{ type: 'replace-range', characterId: 'char-a', conversationId: 'other-chat', start: 0, deleteCount: 1, messages: received }],
+            })
+            return { revision, affectedKeys: ['["messages","char-a","other-chat"]'], heldKeys: [], deferredKeys: [] }
+        }
+        const receive = () => runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'page', changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
+        const target = captureChatMessageTarget({ ...harness.context, absoluteIndex: 1 })!
+        const originalAcquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementationOnce(async (revision) => {
+            if (when === 'before') await receive()
+            const lease = await originalAcquire(revision)
+            const originalRead = lease.readConversationWindow.bind(lease)
+            vi.spyOn(lease, 'readConversationWindow').mockImplementationOnce(async (query) => {
+                const page = await originalRead(query)
+                await receive()
+                return page
+            })
+            return lease
+        })
+
+        await expect(createCapturedConversationBranch({
+            target,
+            context: harness.context,
+            runtime,
+            createFolderOnBranch: false,
+            createId: idSequence('refused-branch', 'refused-marker', 'branch-id', 'marker-id'),
+            createBranchName: () => 'Source (Branch)',
+            navigateToBranch: (id) => harness.navigate(id),
+        })).resolves.toBe(true)
+
+        const { chats } = (await store.materializeDatabase()).characters[0]
+        expect(chats.map((chat) => [chat.id, chat.message.map((entry) => entry.data)])).toEqual([
+            ['branch-id', ['zero', 'one', expect.stringContaining('source-chat')]],
+            ['source-chat', ['zero', 'one', 'two']],
+            ['other-chat', ['other', 'received']],
+        ])
     })
 
     it('propagates a revision conflict and leaves no partial branch', async () => {

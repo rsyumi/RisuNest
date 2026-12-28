@@ -9,7 +9,7 @@ import type {
     PersistentDataRuntime,
     PersistentDestructiveReplacementFence,
 } from './storage/persistentDataRuntime'
-import type { CharacterDetail } from './storage/persistentDataStore'
+import { RevisionConflictError, type CharacterDetail } from './storage/persistentDataStore'
 import { omitShownConversationDefaults, omitShownDefaults } from './storage/shownDefaults'
 import {
     copyPinnedConversationBranch,
@@ -74,6 +74,7 @@ function requireCurrentTarget(
 
 export async function createCapturedConversationBranch(
     options: CreateCapturedConversationBranchOptions,
+    retry: { left: number; after?: RevisionConflictError } = { left: 3 },
 ): Promise<boolean> {
     try {
         requireCurrentTarget(options.target, options.context)
@@ -86,6 +87,8 @@ export async function createCapturedConversationBranch(
     const mutationToken = await options.runtime.capturePersistentMutationToken(
         'create-conversation-branch',
     )
+    // The newer library is not one this window knows of.
+    if (retry.after && mutationToken.revision <= retry.after.expectedRevision) throw retry.after
     let current: CapturedChatMessageTarget
     try {
         current = requireCurrentTarget(options.target, options.context)
@@ -164,6 +167,10 @@ export async function createCapturedConversationBranch(
         })
     } catch (error) {
         if (error instanceof CapturedConversationBranchStaleError) return false
+        // A received page or a save came in between. Before the fence is held nothing is stored, so copy again from there.
+        if (!fence && error instanceof RevisionConflictError && retry.left > 0) {
+            return createCapturedConversationBranch(options, { left: retry.left - 1, after: error })
+        }
         throw error
     } finally {
         fence?.release()
