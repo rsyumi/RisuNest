@@ -375,7 +375,8 @@ function continueHydration(continuation = false): void {
     const iconPriority = readRepresentativeImagePriority()
     hydrating = during('assets', async () => {
         await ensureActivated(captured)
-        if (pausedByUser) throw new SyncPausedError()
+        // Sync can have been stopped while the activation waited for its answer.
+        if (pausedByUser || !active()) throw new SyncPausedError()
         return invoke('server_sync_lww_hydrate', { request: header(), selectedCharacterId: selectedCharacterId(), ...(iconPriority ? { iconPriority } : {}), ...(representativesOnly ? { representativesOnly: true } : {}) })
     }, !representativesOnly).then(() => {
         if (captured === context && !captured.signal.aborted && hydrationError && error === hydrationError) { error = ''; hydrationError = '' }
@@ -472,6 +473,7 @@ const scheduler = createServerSyncScheduler({
         const captured = context
         if (!captured) throw new Error('Sync binding is unavailable')
         await ensureActivated(captured)
+        if (!active() && !completeAvailable) throw new DOMException('Sync was stopped', 'AbortError')
         let receivedBodies = false
         let receiveFrontier: string | undefined
         for (;;) {
@@ -520,7 +522,7 @@ const scheduler = createServerSyncScheduler({
     connect: async operationId => {
         if (!context || pausedByUser) return
         await ensureActivated(context)
-        if (!pausedByUser) await invoke('server_sync_notify_start', { request: header(), operationId })
+        if (!pausedByUser && active()) await invoke('server_sync_notify_start', { request: header(), operationId })
     },
     disconnect: async () => { await invoke('server_sync_notify_stop'); await invoke('server_sync_cancel') },
     stopNotifications: async () => { await invoke('server_sync_notify_stop') },

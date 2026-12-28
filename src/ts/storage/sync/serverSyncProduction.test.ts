@@ -1654,8 +1654,7 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(await outcome).toEqual({ value: request === 'Sync now' ? undefined : { kind: 'complete' } })
         expect(activations()).toBe(2)
     })
-    const exchanged = () => f.invoke.mock.calls.map(([command]) => command as string)
-        .filter(command => ['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_drain'].includes(command))
+    const drains = () => f.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_drain').length
     function requestExit() {
         const coordinator = createSyncExitCoordinator({
             acquireEditFence: async () => ({ release() {} }), flushLocal: async () => {}, checkpointLocal: async () => {},
@@ -1683,7 +1682,8 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(left).toHaveBeenCalledExactlyOnceWith('exit')
         expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_cancel')).toBe(true)
         answer(); await settle(); await vi.advanceTimersByTimeAsync(600_000)
-        expect(exchanged()).toEqual([])
+        expect(transferred()).toEqual(new Set())
+        expect(drains()).toBe(0)
     })
     it('waits for the request when the exit is taken back, then syncs on', async () => {
         visible(true); await silentStart()
@@ -1696,7 +1696,7 @@ describe('a start beside a server that takes the connection and never answers', 
         expect(left).toHaveBeenCalledExactlyOnceWith('cancelled')
         await settle()
         expect(transferred()).toEqual(new Set(['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start']))
-        expect(exchanged()).not.toContain('server_sync_lww_drain')
+        expect(drains()).toBe(0)
     })
     it('shows no offline notice for a send that fails again while the app ends, and shows it if the app stays after all', async () => {
         visible(true); await startServer({ again: false }); await settle()
