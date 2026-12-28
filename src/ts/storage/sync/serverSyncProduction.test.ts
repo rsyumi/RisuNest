@@ -6,6 +6,7 @@ import { serverSyncLane } from './serverSyncProgress.testSupport'
 import { assetResidencyStatus } from './serverAssetResidency.testSupport'
 import { serverSyncStatusView } from './syncStatusView'
 import { PAGE_HIDDEN_EVENT } from '../../pageVisibility'
+import { createSyncExitCoordinator } from '../syncExitCoordinator'
 
 const f = vi.hoisted(() => ({
     native: true, os: 'windows' as 'windows' | 'android',
@@ -1652,6 +1653,70 @@ describe('a start beside a server that takes the connection and never answers', 
         fail(timeout)
         expect(await outcome).toEqual({ value: request === 'Sync now' ? undefined : { kind: 'complete' } })
         expect(activations()).toBe(2)
+    })
+    const drains = () => f.invoke.mock.calls.filter(([command]) => command === 'server_sync_lww_drain').length
+    function requestExit() {
+        const coordinator = createSyncExitCoordinator({
+            acquireEditFence: async () => ({ release() {} }), flushLocal: async () => {}, checkpointLocal: async () => {},
+            captureTarget: async () => ({ revision: 1, libraryEpoch: 'library', selectionEpoch: '0', selectionId: 'server' }),
+            selectedDrain: () => production.createServerSyncExitDrainAdapter(),
+        })
+        const left = vi.fn()
+        void coordinator.requestExit().then(left)
+        return { coordinator, left }
+    }
+    it.each(['the choice to exit without sync', 'a second close', 'a second close before the drain begins'])('lets the app end at once after %s', async way => {
+        visible(true); await silentStart()
+        const beforeDrain = way.endsWith('begins')
+        // A notification channel that is slow to stop holds the exit back no more than the silent request.
+        if (beforeDrain) {
+            const base = f.invoke.getMockImplementation()!
+            f.invoke.mockImplementation((command, args) => command === 'server_sync_notify_stop' ? new Promise(() => {}) : base(command, args))
+        }
+        const { coordinator, left } = requestExit()
+        if (!beforeDrain) await vi.advanceTimersByTimeAsync(5_000)
+        expect(left).not.toHaveBeenCalled()
+        if (way.startsWith('the choice')) expect(coordinator.decide('exit-unsynced')).toBe(true)
+        else expect(coordinator.requestExitWithoutSync()).toBe(true)
+        await settle()
+        expect(left).toHaveBeenCalledExactlyOnceWith('exit')
+        expect(f.invoke.mock.calls.some(([command]) => command === 'server_sync_cancel')).toBe(true)
+        answer(); await settle(); await vi.advanceTimersByTimeAsync(600_000)
+        expect(transferred()).toEqual(new Set())
+        expect(drains()).toBe(0)
+    })
+    it('waits for the request when the exit is taken back, then syncs on', async () => {
+        visible(true); await silentStart()
+        const { coordinator, left } = requestExit()
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(coordinator.decide('cancel-exit')).toBe(true)
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(left).not.toHaveBeenCalled()
+        answer(); await settle()
+        expect(left).toHaveBeenCalledExactlyOnceWith('cancelled')
+        await settle()
+        expect(transferred()).toEqual(new Set(['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start']))
+        expect(drains()).toBe(0)
+    })
+    it('shows no offline notice for a retry that fails while the app ends, and shows it if the app stays after all', async () => {
+        visible(true); await startServer({ again: false }); await settle()
+        const base = f.invoke.getMockImplementation()!
+        let retrying = false, failRetry: ((reason: unknown) => void) | undefined
+        f.invoke.mockImplementation((command, args) => command === 'server_sync_claim_offline_notice' ? Promise.resolve(true)
+            : command !== 'server_sync_lww_pull' ? base(command, args)
+                : retrying ? new Promise((_resolve, reject) => { failRetry = reject }) : Promise.reject(timeout))
+        openConversation('opened-offline'); await settle()
+        retrying = true; await vi.advanceTimersByTimeAsync(5_000)
+        expect(failRetry).toBeDefined()
+        const { coordinator, left } = requestExit()
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(coordinator.decide('exit-unsynced')).toBe(true)
+        await settle(); failRetry!(timeout); await settle()
+        expect(left).toHaveBeenCalledExactlyOnceWith('exit')
+        expect(f.alert).not.toHaveBeenCalled()
+        visible(false); await settle(); visible(true); await vi.advanceTimersByTimeAsync(10_000)
+        failRetry!(timeout); await settle()
+        expect(f.alert).toHaveBeenCalledOnce()
     })
 })
 describe('server sync pause', () => {

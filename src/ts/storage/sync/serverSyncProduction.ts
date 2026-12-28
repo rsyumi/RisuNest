@@ -152,11 +152,13 @@ let requestedRemoteAssets: { libraryId: string } | undefined
 const listeners = new Set<(value: ReturnType<typeof snapshot>) => void>()
 let offlineNoticePending = false
 let offlineNoticeClaimed = false
+// The app ends without sync, so a request that still fails has nobody left to tell.
+let leaving = false
 const changed = () => {
     for (const listener of listeners) listener(snapshot())
     if (offlineNoticePending || offlineNoticeClaimed || !isTauri || isPageHidden()
         // A committed restore keeps automatic sync stopped, so nothing retries while it holds.
-        || binding || heldForCommittedRestore || pausedByUser || (!context && persistedBinding?.target.kind !== 'server')
+        || leaving || binding || heldForCommittedRestore || pausedByUser || (!context && persistedBinding?.target.kind !== 'server')
         || getDatabase().risunestSyncStatusUi === false
         || !error || !serverUnavailable
         || !outageConfirmed) return
@@ -396,6 +398,7 @@ function continueHydration(continuation = false): void {
     })
 }
 async function updateForeground(visible: boolean): Promise<void> {
+    if (visible) leaving = false
     // A committed restore keeps routine sync stopped until the user resumes it.
     const usable = !replacing && !heldForCommittedRestore && !pausedByUser && !!context && !context.signal.aborted
     continuing = !visible && usable && (foreground || continuing)
@@ -852,7 +855,7 @@ const controller = {
 export function getServerSyncController() { return controller }
 export function createServerSyncExitDrainAdapter(id = 'server', _fence?: RetainableReplacementFence): SyncExitDrainAdapter {
     return { id, async drain(target, signal) {
-        const cancel = () => { void invoke('server_sync_cancel') }
+        const cancel = () => { void invoke('server_sync_cancel').catch(() => {}) }
         signal.addEventListener('abort', cancel, { once: true })
         try {
             signal.throwIfAborted()
@@ -861,12 +864,24 @@ export function createServerSyncExitDrainAdapter(id = 'server', _fence?: Retaina
             await scheduler.fence()
             await workOutsideLanes()
             if (context) await ensureActivated(context)
+            signal.throwIfAborted()
             await invoke('server_sync_lww_drain', { request: header(), generating: generatingConversations.snapshot() })
             signal.throwIfAborted()
             return { kind: 'complete' }
         } catch (value) { return { kind: 'blocked', reason: typeof value === 'object' && value && 'code' in value ? String(value.code) : 'server-unreachable' } }
         finally { signal.removeEventListener('abort', cancel) }
-    }, cancel: async () => { halt(); if (hydrating) hydrationPending = true; await scheduler.fence(); await hydrating }, resumeAfterExitCancel: async () => { await updateForeground(!isPageHidden()) } }
+    }, cancel: async reason => {
+        halt(); if (hydrating) hydrationPending = true
+        const stopped = scheduler.fence()
+        if (reason === 'exit-unsynced') {
+            // The app ends now. The next start takes up what a request in flight leaves open, as after a kill.
+            leaving = true
+            void stopped.catch(() => {})
+            await invoke('server_sync_cancel')
+            return
+        }
+        await stopped; await hydrating
+    }, resumeAfterExitCancel: async () => { await updateForeground(!isPageHidden()) } }
 }
 export function holdServerSyncAfterRestore(): void { heldForCommittedRestore = true; controller.holdAutomaticSync() }
 export function resumeServerSyncAfterBackup(): void { if (context) void updateForeground(!isPageHidden()) }

@@ -53,7 +53,10 @@ export interface SyncExitFence {
 export interface SyncExitDrainAdapter {
     readonly id: string
     drain(target: SyncExitTarget, signal: AbortSignal): Promise<SyncExitDrainResult>
-    /** Resolves only after the engine has stopped scheduling work for this session. */
+    /**
+     * Resolves only after the engine has stopped scheduling work for this session. `cancel-exit` also waits for
+     * requests in flight; `exit-unsynced` leaves them to the end of the process.
+     */
     cancel(reason: Exclude<SyncExitDecision, 'wait'>): Promise<void>
     resumeAfterExitCancel?(): Promise<void>
 }
