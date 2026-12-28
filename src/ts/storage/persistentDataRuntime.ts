@@ -1172,7 +1172,10 @@ export function createPersistentDataRuntime(
             void Promise.resolve().then(() => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
                 // No chat can be opened until a replacement that waits behind this operation had its turn.
-                if (coordinator.hasDestructiveReplacementFence) return coordinator.afterReplacement(open)
+                if (coordinator.hasDestructiveReplacementFence) {
+                    coordinator.afterReplacement(open)
+                    return
+                }
                 if (dependencies.state.canActivateWorkingSet?.() === false && dependencies.state.isConversationOperationActive?.() &&
                     dependencies.state.subscribeConversationOperationActive) {
                     deferredConversationOpen = open
