@@ -4454,7 +4454,8 @@ impl PersistentStore {
             let device = db
                 .path()
                 .is_some_and(|p| p.ends_with(device_store::DEVICE_DATABASE_FILE));
-            let tx = db.transaction()?;
+            // SQLite refuses the first write after a read at once when another connection wrote between.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for entry in &page.entries {
                 if projection::is_device(&entry.key) == device {
                     enqueue_existing(&tx, &entry.key, header.binding_authority)?;
