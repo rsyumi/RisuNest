@@ -10,7 +10,7 @@
     let shown = $state.raw({ owner, source })
     let away = $state(false)
     let input = $state(0)
-    let chats: ChatViewportHandle
+    let chats = $state.raw<ChatViewportHandle>()
 
     /** Shows another chat of the character in the same list, as the product does. */
     export function open(chatPage: number, source: ConversationViewportSource) {
@@ -24,8 +24,8 @@
     export function growInput(height: number) {
         input = height
     }
-    export function jump(to: number | 'latest message' | 'bottom') {
-        return to === 'bottom' ? chats.jumpToBottom() : to === 'latest message' ? chats.jumpToLatestMessage() : chats.jumpTo(to)
+    export async function jump(to: number | 'latest message' | 'bottom'): Promise<void> {
+        await (to === 'bottom' ? chats!.jumpToBottom() : to === 'latest message' ? chats!.jumpToLatestMessage() : chats!.jumpTo(to))
     }
 </script>
 {#if !away}
