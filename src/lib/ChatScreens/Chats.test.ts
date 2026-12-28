@@ -3079,12 +3079,20 @@ describe('Chats imperative mount lifecycle', () => {
                 return end - scrollParent.scrollTop
             }
             // Only gaps and rows without a height have one in their style, which is slow to read here.
-            const height = (element: HTMLElement) => (element.hasAttribute('style') && parseFloat(element.style.height || element.style.minHeight)) ||
+            const styled = new Map<string, number>()
+            const styleHeight = (element: HTMLElement) => {
+                const style = element.getAttribute('style')
+                if (style === null) return 0
+                if (!styled.has(style)) styled.set(style, parseFloat(element.style.height || element.style.minHeight))
+                return styled.get(style)!
+            }
+            const height = (element: HTMLElement) => styleHeight(element) ||
                 (heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100)
             vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
                 if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
                 if (!this.dataset.chatGap && !this.dataset.chatRenderKey) return { top: 0, bottom: 0, height: 0 } as DOMRect
-                return { top: top(this), bottom: top(this) + height(this), height: height(this) } as DOMRect
+                const start = top(this), own = height(this)
+                return { top: start, bottom: start + own, height: own } as DOMRect
             })
             // iOS keeps the view in place itself when rows below it change their height, and adds a relative scroll to that.
             let laidOut = 0
