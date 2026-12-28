@@ -101,9 +101,10 @@ async function identityRuntimeHarness(options: {
     },prepareDatabase:async(value)=>value})
     await runtime.initializeActiveWorkingSet(database)
     const native = store as PersistentDataStore
-    const receive = async (mutations: WorkingSetCommit['unitMutations']) => {
+    const receive = async (mutations: WorkingSetCommit['unitMutations'], meanwhile?: () => void) => {
         native.lwwStageReceive = async()=>undefined
         native.lwwApplyReceive = async()=>{
+            meanwhile?.()
             const result = await store.commit({expectedRevision:runtime.revision,unitMutations:mutations})
             return {...result,affectedKeys:mutations!.map((value)=>value.key),heldKeys:[],deferredKeys:[]}
         }
@@ -333,6 +334,26 @@ describe('LWW renderer save path', () => {
         ])
         expect(database.customCSS).toBe('.alpha-remote {}')
         expect(afterRemoteRootChange).toHaveBeenCalledWith(new Set(['customCSS']))
+    })
+
+    it('saves only a preset edit made while a new preset arrives without all of its fields', async () => {
+        const { database, store, commit, runtime, receive } = await identityRuntimeHarness()
+        const { id, customCSS, ...fields } = createAppearancePreset('Gamma', { id: 'ap-gamma', customCSS: '.gamma {}' })
+        await receive([
+            { key: JSON.stringify(['exists', 'appearance-preset', id]), type: 'set', value: true },
+            ...Object.entries(fields).map(([field, value]) => ({ key: JSON.stringify(['appearance-preset', id, field]), type: 'set' as const, value })),
+            { key: JSON.stringify(['order', 'appearancePresets']), type: 'set', value: ['ap-alpha', 'ap-beta', id] },
+        ], () => { database.appearancePresets[1].name = 'Renamed here' })
+        expect(database.appearancePresets[2].customCSS).toBe('')
+        commit.mockClear()
+        await runtime.flushPendingDataLocally('edit-during-receive')
+        expect(commit.mock.calls.flatMap(([input]) => (input as WorkingSetCommit).unitMutations ?? []))
+            .toEqual([{ key: JSON.stringify(['appearance-preset', 'ap-beta', 'name']), type: 'set', value: 'Renamed here' }])
+
+        await receive([{ key: JSON.stringify(['appearance-preset', id, 'customCSS']), type: 'set', value: customCSS }])
+        const presets = [{ id: 'ap-alpha' }, { id: 'ap-beta', name: 'Renamed here' }, { id, name: 'Gamma', customCSS }]
+        expect(database.appearancePresets).toMatchObject(presets)
+        expect((await store.readRoot()).value.appearancePresets).toMatchObject(presets)
     })
 
     it('keeps materialized appearance presets authoritative over older-peer root display edits without a re-save loop, while lazy empty lists still apply them', async () => {

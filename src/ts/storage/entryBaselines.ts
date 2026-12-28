@@ -227,6 +227,27 @@ export function liveHeldRootMutations(observed: RootEntries, live: RootEntries, 
     return mutations.filter((mutation) => sameEntryValue(live.get(mutation.key), observed.get(mutation.key)))
 }
 
+/**
+ * The baseline value of a root field that a derive changed from `before` to `after`. Records take the
+ * derived fields one by one, so a record edited, added or removed since the baseline stays unsaved.
+ */
+export function derivedBaselineValue(key: string, baseline: unknown, before: unknown, after: unknown): unknown {
+    if (!isMemberRootField(key) || !Array.isArray(baseline) || !Array.isArray(before) || !Array.isArray(after)) return after
+    const identity = recordCollections.get(key) ?? 'id'
+    const find = (members: Record<string, unknown>[], id: unknown) => members.find((member) => member[identity] === id)
+    return (baseline as Record<string, unknown>[]).map((member) => {
+        const previous = find(before, member[identity]), derived = find(after, member[identity])
+        if (!previous || !derived) return member
+        const next = { ...member }
+        for (const field of new Set([...Object.keys(previous), ...Object.keys(derived)])) {
+            if (sameEntryValue(previous[field], derived[field]) || !sameEntryValue(member[field], previous[field])) continue
+            if (Object.hasOwn(derived, field)) defineOwnEnumerableProperty(next, field, derived[field])
+            else delete next[field]
+        }
+        return next
+    })
+}
+
 /** The fields whose captured values differ, in key order. */
 export function changedRootKeys(before: RootEntries, after: RootEntries): string[] {
     if (before === after) return []
