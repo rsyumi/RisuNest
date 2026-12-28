@@ -3075,14 +3075,12 @@ describe('Chats imperative mount lifecycle', () => {
             if (longLast) heights.set(199, longLast)
             const top = (element: HTMLElement) => {
                 let end = 500
-                for (const sibling of [...element.parentElement!.children] as HTMLElement[]) {
-                    end -= height(sibling)
-                    if (sibling === element) break
-                }
+                for (let below: Element | null = element; below; below = below.previousElementSibling) end -= height(below as HTMLElement)
                 return end - scrollParent.scrollTop
             }
-            const height = (element: HTMLElement) => parseFloat(element.style.height || element.style.minHeight) ||
-                (heights.get(Number(element.dataset.chatIndex)) ?? 100)
+            // Only gaps and rows without a height have one in their style, which is slow to read here.
+            const height = (element: HTMLElement) => (element.hasAttribute('style') && parseFloat(element.style.height || element.style.minHeight)) ||
+                (heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100)
             vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
                 if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
                 if (!this.dataset.chatGap && !this.dataset.chatRenderKey) return { top: 0, bottom: 0, height: 0 } as DOMRect
@@ -3118,7 +3116,7 @@ describe('Chats imperative mount lifecycle', () => {
             const settle = (wanted: (index: number) => boolean, done: () => boolean) => vi.waitFor(() => {
                 for (const { index, instanceId } of chatMountProbe.mounts) if (wanted(index)) chatMountProbe.pendingDisplays.get(instanceId)?.()
                 expect(done()).toBe(true)
-            })
+            }, { interval: 5 })
             // The rows at the end of the chat are prepared before it goes to the place.
             await settle(index => index === at || (index > 190 && !(longLast && index === 199)), () => row(at) !== null && !row(at)!.dataset.chatHeightPending)
             await vi.waitFor(() => expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled())
