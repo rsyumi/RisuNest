@@ -31,7 +31,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ROOT_MEMBER_IDENTITIES, type ConversationMutation, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { RevisionConflictError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type PersistentDataStore, type PersistentRevisionReader, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -1592,6 +1592,69 @@ describe('received changes around the selected character or conversation', () =>
         expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' })
         expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
         await runtime.flushPendingDataLocally('after-conversation-order')
+        expect(saveFailures).toEqual([])
+    })
+
+    /** Asks for a replacement once the next change is stored, or while that change is read to be shown. */
+    async function replacementBesideCommit({ store, runtime }: { store: PersistentDataStore; runtime: PersistentDataRuntime }, when: 'stored' | 'being shown') {
+        const token = await runtime.capturePersistentMutationToken('replacement')
+        let stored = false
+        let fence: Promise<unknown> | undefined
+        const ask = () => {
+            if (fence) return
+            fence = runtime.acquireDestructiveReplacementFence(token)
+            fence.catch(() => {})
+        }
+        const commit = store.commit.bind(store)
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'commit').mockImplementation(async input => {
+            const committed = await commit(input)
+            stored = true
+            if (when === 'stored') ask()
+            return committed
+        })
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            if (stored) ask()
+            return lease
+        })
+        return { refused: () => expect(fence, 'the replacement was prepared for the library before the change').rejects.toBeInstanceOf(RevisionConflictError) }
+    }
+
+    it.each((['a received page', 'a drain', 'a local write'] as const).flatMap(work => (['stored', 'being shown'] as const).flatMap(when => [true, false].map(windowed => [work, when, windowed] as const))))(
+        'keeps editing open when a replacement is asked for while %s is %s (windowed=%s)', async (work, when, windowed) => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { store, runtime, receive, saveFailures } = fixture
+        const width = !getDatabase().classicMaxWidth
+        const replacement = await replacementBesideCommit(fixture, when)
+        const change: PersistentUnitMutation = { key: '["root","classicMaxWidth"]', type: 'set', value: width }
+        if (work === 'a received page') await receive([change])
+        else if (work === 'a drain') {
+            store.lwwBindingState = async () => ({ targetAuthority: '1' })
+            store.lwwDrainDeferred = async () => ({
+                ...await store.commit({ expectedRevision: runtime.revision, unitMutations: [change] }), affectedKeys: [change.key], heldKeys: [], deferredKeys: [],
+            })
+            await runtime.drainLwwDeferred()
+        } else await runtime.commitPersistentUnitIntent('plugin-write', [change])
+        await replacement.refused()
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after the replacement'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('after-asked-replacement')
+        expect(saveFailures).toEqual([])
+        const both = { username: 'Typed after the replacement', classicMaxWidth: width }
+        expect(getDatabase()).toMatchObject(both)
+        expect((await store.readRoot()).value).toMatchObject(both)
+    })
+
+    it.each([true, false])('opens the next chat when a page removes the open one while a replacement waits (windowed=%s)', async windowed => {
+        const fixture = await receiveRuntime(windowed, 1)
+        const { runtime, receive, saveFailures } = fixture
+        const replacement = await replacementBesideCommit(fixture, 'being shown')
+        await receive(['["exists","conversation","char-b","b-chat-1"]'])
+        await replacement.refused()
+        await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-2' }))
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(saveFailures).toEqual([])
     })
 
