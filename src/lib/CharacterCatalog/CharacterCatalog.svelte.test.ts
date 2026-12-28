@@ -7,6 +7,7 @@ import { readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePr
 import { catalogView, hideCatalogToast } from 'src/ts/gui/characterCatalogActions.svelte'
 import { alertActionConfirm, alertCheckboxConfirm, alertError } from 'src/ts/alert'
 import { closeFolderManager, deleteFolderFromManager, folderManager, saveFolderManager } from 'src/ts/gui/folderManager.svelte'
+import { importCharacter } from 'src/ts/characterCards'
 import { changeChar, deleteConfirmedCharacters, getCharImage, removeConfirmedCharacter } from 'src/ts/characters'
 import { getCatalogConversationCount } from 'src/ts/storage/workingSetCatalog'
 import { archiveCharactersWithConfirmation, restoreArchivedCharacters } from 'src/ts/storage/characterArchive'
@@ -18,6 +19,7 @@ vi.mock('src/ts/stores.svelte', async () => {
     return { DBState, MobileSearch: writable('') }
 })
 // The screen reaches these only through the calls below; importing them would start the app's store effects.
+vi.mock('src/ts/characterCards', () => ({ importCharacter: vi.fn() }) satisfies Partial<typeof import('src/ts/characterCards')>)
 vi.mock('src/ts/characters', () => ({
     addCharacter: vi.fn(),
     changeChar: vi.fn(async () => true),
@@ -153,6 +155,27 @@ afterEach(async () => {
 })
 
 describe('CharacterCatalog', () => {
+    it.each([false, true])('keeps the catalog on cancellation and opens the picked character by ID (compact: %s)', async (compact) => {
+        DBState.db.characters = [character('old', 'Original', 1)]
+        catalogView.tab = 'all'
+        MobileSearch.set('original')
+        show({ compact })
+        await tick()
+        const pick = document.querySelector<HTMLButtonElement>(`button[aria-label="${language.importCharacter}"]`)!
+        vi.mocked(importCharacter).mockResolvedValueOnce(null)
+        pick.click()
+        await tick()
+        expect(ids()).toEqual(['old'])
+        expect(endGrid).not.toHaveBeenCalled()
+        expect(changeChar).not.toHaveBeenCalled()
+
+        vi.mocked(importCharacter).mockResolvedValueOnce('new')
+        pick.click()
+        DBState.db.characters.push(character('new', 'Imported', 2), character('other', 'Other', 3))
+        await vi.waitFor(() => expect(endGrid).toHaveBeenCalled())
+        expect(changeChar).toHaveBeenCalledWith(1)
+    })
+
     it('lists neither trash nor the playground, and sorts by last chat with name ties in image priority order', async () => {
         DBState.db.characters = [
             character('char-z', 'Zulu', 5),

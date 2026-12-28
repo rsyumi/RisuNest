@@ -9,6 +9,7 @@
     import FolderInputIcon from '@lucide/svelte/icons/folder-input'
     import FolderOutputIcon from '@lucide/svelte/icons/folder-output'
     import FolderPlusIcon from '@lucide/svelte/icons/folder-plus'
+    import ImportIcon from '@lucide/svelte/icons/import'
     import LayoutGridIcon from '@lucide/svelte/icons/layout-grid'
     import ListIcon from '@lucide/svelte/icons/list'
     import ListChecksIcon from '@lucide/svelte/icons/list-checks'
@@ -21,6 +22,7 @@
     import XIcon from '@lucide/svelte/icons/x'
     import { onDestroy } from 'svelte'
     import { currentLocale, language } from 'src/lang'
+    import { importCharacter } from 'src/ts/characterCards'
     import { isCharacterBeingRemoved } from 'src/ts/characterRemovals.svelte'
     import { addCharacter, changeChar } from 'src/ts/characters'
     import {
@@ -298,6 +300,19 @@
             return
         }
         if (await changeChar(row.index)) endGrid()
+    }
+    let importing = $state(false)
+    async function importFromFile() {
+        if (importing) return
+        importing = true
+        try {
+            const id = await importCharacter()
+            if (!id) return
+            const row = rows.listed.get(id)
+            if (row) await openCharacter(row)
+        } finally {
+            importing = false
+        }
     }
     function toggleFolder(id: string) {
         if (query) return
@@ -647,6 +662,7 @@
                 {#if !narrow}{@render actions()}{/if}
             </div>
         {:else}
+            {@const iconsOnly = rootWidth > 0 && rootWidth < 768}
             <div class="catalog-row-bar">
                 {#if !compact}
                     <button type="button" class="catalog-ib" aria-label={language.close} onclick={() => endGrid()}><ArrowLeftIcon size={20} /></button>
@@ -657,13 +673,17 @@
                 {:else}
                     <span class="catalog-count catalog-grow">{summary}</span>
                 {/if}
+                <button type="button" class="catalog-btn" class:catalog-ib={iconsOnly} aria-label={language.importCharacter}
+                    title={language.importCharacter} disabled={importing} onclick={importFromFile}>
+                    <ImportIcon size={18} />{#if !iconsOnly}{language.importCharacter}{/if}
+                </button>
                 {#if tab === 'folders' || tab === 'all'}
-                    <button type="button" class="catalog-btn" class:catalog-ib={narrow} aria-label={strings.newFolder} onclick={() => { picking = true; selected = [] }}>
-                        <FolderPlusIcon size={18} />{#if !narrow}{strings.newFolder}{/if}
+                    <button type="button" class="catalog-btn" class:catalog-ib={iconsOnly} aria-label={strings.newFolder} title={strings.newFolder} onclick={() => { picking = true; selected = [] }}>
+                        <FolderPlusIcon size={18} />{#if !iconsOnly}{strings.newFolder}{/if}
                     </button>
                 {/if}
-                <button type="button" class="catalog-btn" class:catalog-ib={narrow} aria-label={language.select} onclick={() => startSelection()}>
-                    <ListChecksIcon size={18} />{#if !narrow}{language.select}{/if}
+                <button type="button" class="catalog-btn" class:catalog-ib={iconsOnly} aria-label={language.select} title={language.select} onclick={() => startSelection()}>
+                    <ListChecksIcon size={18} />{#if !iconsOnly}{language.select}{/if}
                 </button>
             </div>
         {/if}
@@ -999,6 +1019,11 @@
         font-size: 13px;
         color: var(--color-subtext);
         white-space: nowrap;
+    }
+    .catalog-count.catalog-grow {
+        white-space: normal;
+        word-break: keep-all;
+        overflow-wrap: anywhere;
     }
     .catalog-tabs {
         display: flex;
