@@ -81,6 +81,17 @@ let startupFailure: unknown
 let startupRetriesSpent = false
 // The outage outlasted a retry: a launch request's quick retries or the next automatic attempt.
 let outageConfirmed = false
+// A server that takes the connection and never answers holds the start of the app only this long. The quick retries
+// of a refused connection fit in it.
+const startupWait = 4_000
+let starting = false
+/** Resolves false once `work` outlasts the startup wait. The work goes on either way. */
+async function endsWithinStartupWait(work: Promise<unknown>): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), startupWait) })
+    try { return await Promise.race([work.then(() => true), late]) }
+    finally { clearTimeout(timer) }
+}
 let error = ''
 let serverUnavailable = false
 const recordFailure = (value: unknown) => {
@@ -326,6 +337,8 @@ function canStartPluginsOffline(value: unknown): boolean {
     if (['server-unreachable', 'server-timeout', 'directory-unreachable', 'directory-response-error', 'directory-incomplete-response', 'request-timeout', 'server-updating'].includes(code)) return true
     return code === 'server-response-error' && isServerSyncUnavailable(value)
 }
+/** Work that can run without a scheduler lane, such as an activation the start stopped waiting for while sync is held. */
+const workOutsideLanes = () => Promise.allSettled([hydrating, activating])
 async function ensureActivated(captured: BindingContext): Promise<void> {
     checkContext(captured)
     if (activationPending !== captured) return
@@ -553,7 +566,7 @@ const transport: SyncBindingTransport = {
             changed(); settleAttempt()
         }
     },
-    async fenceOldJobs(c) { halt(); context = undefined; persistedBinding = undefined; await scheduler.fence(); await hydrating; activationPending = undefined; await invoke('server_sync_lww_fence', { newDevice: c.mode === 'new-device' || c.mode === 'fresh-writer' }); hydrationPending = false; representativesPending = false; hydrationAgain = false },
+    async fenceOldJobs(c) { halt(); context = undefined; persistedBinding = undefined; await scheduler.fence(); await workOutsideLanes(); activationPending = undefined; await invoke('server_sync_lww_fence', { newDevice: c.mode === 'new-device' || c.mode === 'fresh-writer' }); hydrationPending = false; representativesPending = false; hydrationAgain = false },
     async receiveAvailableChanges(c) { if (pausedByUser || c.state.paused) throw new SyncPausedError(); checkResumedReceiveContext(c); await receiveAvailableServerChanges(); checkReceiveContext(c) },
     async preparePluginStartup(c) {
         if (pausedByUser || c.state.paused) throw new SyncPausedError()
@@ -578,7 +591,15 @@ const transport: SyncBindingTransport = {
             context = c; adoptSchedulerAuthority(c)
             activationPending = c
             await saveRestoreHold(c.state)
-            try { await ensureActivated(c) }
+            try {
+                const activation = ensureActivated(c)
+                if (!starting) await activation
+                else if (!await endsWithinStartupWait(activation)) {
+                    checkContext(c)
+                    // Sync begins once the server answers. Nothing else reports a failure while sync is held or off screen.
+                    void activation.catch(value => { if (c === context) { attemptFailed = true; scheduler.reportFailure(value, 'pull') } }).finally(settleAttempt)
+                }
+            }
             catch (value) {
                 // A busy or unavailable local store is tried again by automatic sync too, without the offline notice.
                 if (binding || c.holdAutomaticSync || !isServerSyncUnavailable(value)
@@ -687,7 +708,7 @@ async function syncServerNow(): Promise<void> {
     try {
         await saveRestoreHold()
         await scheduler.fence()
-        await hydrating
+        await workOutsideLanes()
         if (context) await ensureActivated(context)
         await retryNativeClock()
         if (pausedByUser) throw new SyncPausedError()
@@ -706,7 +727,7 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     disposers.push(registerLibraryFileOperationGate(async () => {
         controller.assertFileOperationAvailable()
         await scheduler.waitForIdle()
-        await hydrating
+        await workOutsideLanes()
         controller.assertFileOperationAvailable()
     }))
     disposers.push(subscribeLibraryFileOperationReleased(() => {
@@ -759,19 +780,24 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     // A paused binding stays stopped through restarts; its transport is registered above.
     if (!resumeBound || current.paused) return
     if (current.target.kind === 'server' && status.configured) {
+        starting = true
         try { await resumeCurrentServerBinding(current) }
         catch (value) {
             // A fenced binding that cannot reach its server keeps the local library usable until retry.
             if (!failures(value).every(failure => transientTransportFailure(failure) || settingsResolvedFailure(failure))) throw value
         }
+        finally { starting = false }
     } else if (current.target.kind === 'server' && !heldForCommittedRestore) await completeInterruptedBinding()
 }
 // The user already chose to connect, so a server still as empty as when it was inspected
 // is bound without asking again. Anything else waits for Connect in settings.
 async function completeInterruptedBinding(): Promise<void> {
-    const pending = await invoke<PendingBinding | null>('server_sync_lww_pending_binding')
-    if (!pending) return
-    if (pending.serverEmpty) {
+    const checked = invoke<PendingBinding | null>('server_sync_lww_pending_binding')
+    // Only a binding that stopped asks the server, so one that does not answer in time is left to Connect too.
+    const answered = await endsWithinStartupWait(checked)
+    const pending = answered ? await checked : null
+    if (answered && !pending) return
+    if (pending?.serverEmpty) {
         try { await completeServerSyncBinding(); if (status.configured) return }
         catch { /* Connect in settings retries with the saved registration and reports the failure. */ }
     }
@@ -807,7 +833,7 @@ const controller = {
     beginReplacement: async () => {
         replacing = true; halt(); if (hydrating) hydrationPending = true
         const release = async () => { replacing = false; await updateForeground(!isPageHidden()); changed() }
-        try { await scheduler.fence(); await hydrating } catch (value) { await release().catch(() => {}); throw value }
+        try { await scheduler.fence(); await workOutsideLanes() } catch (value) { await release().catch(() => {}); throw value }
         changed(); return release
     },
     confirmReplacement: async () => {},
@@ -833,7 +859,7 @@ export function createServerSyncExitDrainAdapter(id = 'server', _fence?: Retaina
             if (!context || context.state.selectionEpoch !== target.selectionEpoch) return { kind: 'blocked', reason: 'binding-authority-changed' }
             halt(); if (hydrating) hydrationPending = true
             await scheduler.fence()
-            await hydrating
+            await workOutsideLanes()
             if (context) await ensureActivated(context)
             await invoke('server_sync_lww_drain', { request: header(), generating: generatingConversations.snapshot() })
             signal.throwIfAborted()

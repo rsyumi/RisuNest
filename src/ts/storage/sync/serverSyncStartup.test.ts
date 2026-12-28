@@ -347,6 +347,18 @@ describe('first binding stopped after its target switch', () => {
         expect(commands()).not.toContain('server_sync_lww_activate')
         expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
     })
+    it('keeps startup going and waits for Connect when the server takes the connection and never answers', async () => {
+        const answer = f.invoke.getMockImplementation()!
+        f.invoke.mockImplementation((command, args) => command === 'server_sync_lww_pending_binding' ? new Promise(() => {}) : answer(command, args))
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+            let started = false
+            void production.installServerSyncProduction().then(() => { started = true })
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(started).toBe(true)
+        } finally { vi.useRealTimers() }
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { configured: false }, bindingIncomplete: true })
+    })
     it('changes nothing when no first binding stopped', async () => {
         await production.installServerSyncProduction()
         expect(commands()).toContain('server_sync_lww_pending_binding')

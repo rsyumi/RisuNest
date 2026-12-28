@@ -98,11 +98,11 @@ afterEach(() => { production.disposeNativeSyncBindings(); vi.useRealTimers(); vi
 const emptyReceive = () => ({ bindingAuthority: '0', requestId: 'empty', changes: [], progress: { kind: 'server', cursor: '0' }, admittedTimeUpperMs: '0' })
 const bindingContext = () => ({ state: { target: { kind: 'server' as const, connectionId: 'server' }, targetAuthority: '0', selectionEpoch: '0', libraryId: 'library', progress: null }, signal: new AbortController().signal })
 // Starts sync on a configured server binding; a restart keeps only what the device file holds.
-async function startServer({ again = true, selectionEpoch = '0', resumeBound = true } = {}) {
+async function startServer({ again = true, selectionEpoch = '0', resumeBound = true, activate = async (): Promise<unknown> => null } = {}) {
     if (again) { production.disposeNativeSyncBindings(); vi.resetModules(); production = await import('./serverSyncProduction') }
     f.resumeCurrent.mockClear()
     const state = { ...bindingContext().state, selectionEpoch }
-    f.invoke.mockImplementation(async command => command === 'server_sync_status' ? { configured: true, writerId: 'writer', bindingAuthority: '0' } : command === 'pds_lww_binding_state' ? state : command === 'server_sync_lww_pull' ? emptyReceive() : null)
+    f.invoke.mockImplementation(async command => command === 'server_sync_status' ? { configured: true, writerId: 'writer', bindingAuthority: '0' } : command === 'pds_lww_binding_state' ? state : command === 'server_sync_lww_pull' ? emptyReceive() : command === 'server_sync_lww_activate' ? activate() : null)
     // The binding flow resumes the stored binding with a plain context.
     f.resumeCurrent.mockImplementation(() => f.transport!.resumeBinding({ state, signal: new AbortController().signal }))
     production.initializeNativeSyncBindings(); await production.installServerSyncProduction({ resumeBound })
@@ -1572,6 +1572,86 @@ describe('production server LWW composition', () => {
         f.native = false
         production.initializeNativeSyncBindings(); await production.installServerSyncProduction()
         expect(f.install).not.toHaveBeenCalled(); expect(f.register).not.toHaveBeenCalled(); expect(f.invoke).not.toHaveBeenCalled()
+    })
+})
+describe('a start beside a server that takes the connection and never answers', () => {
+    const timeout = { code: 'server-timeout', status: 503, retryable: true, startupLocalReady: true }
+    const transferred = () => new Set(f.invoke.mock.calls.map(([command]) => command as string)
+        .filter(command => ['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start'].includes(command)))
+    let answer: (value?: unknown) => void
+    let fail: (reason: unknown) => void
+    async function silentStart() {
+        const request = new Promise<unknown>((resolve, reject) => { answer = resolve; fail = reject })
+        let silent = true, started = false
+        const start = startServer({ again: false, activate: () => silent ? (silent = false, request) : Promise.resolve(null) }).then(() => { started = true })
+        await vi.advanceTimersByTimeAsync(5_000)
+        expect(started).toBe(true)
+        await start
+    }
+    const heldStart = () => { production.holdServerSyncAfterRestore(); return silentStart() }
+
+    it('goes on after a few seconds and syncs by itself once the server answers', async () => {
+        visible(true); await silentStart()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, running: true, paused: false, error: '' })
+        f.revision!(32, 'generation-complete'); openConversation('opened-meanwhile')
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(transferred()).toEqual(new Set())
+        answer(); await settle()
+        expect(transferred()).toEqual(new Set(['server_sync_lww_push', 'server_sync_lww_pull', 'server_sync_lww_hydrate', 'server_sync_notify_start']))
+        expect(activations()).toBe(1)
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '', progress: undefined })
+    })
+    it('reports the outage, starts the plugins on local data and syncs when the server is back', async () => {
+        visible(true); await silentStart()
+        const startup = await pluginStartup()
+        expect(startup.starts()).toBe(0)
+        await vi.advanceTimersByTimeAsync(20_000)
+        fail(timeout); await settle()
+        expect(production.getServerSyncController().snapshot().error).toBe('server-timeout')
+        expect(startup.starts()).toBe(1)
+        expect(transferred()).toEqual(new Set())
+        await vi.advanceTimersByTimeAsync(5_000); await settle()
+        expect(pullCalls()).toBeGreaterThan(0)
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ paused: false, error: '' })
+    })
+    it('stops sync when the late answer refuses the registration', async () => {
+        visible(true); await silentStart()
+        fail({ code: 'unauthorized', status: 401, retryable: false }); await settle()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, blockedCode: 'unauthorized', error: 'unauthorized' })
+        await vi.advanceTimersByTimeAsync(600_000)
+        expect(activations()).toBe(1)
+        expect(transferred()).toEqual(new Set())
+    })
+    it.each(['a committed restore holds it', 'the app is off screen'])('ends the attempt and reports a late failure while sync does not run because %s', async reason => {
+        visible(!reason.includes('off screen'))
+        await (reason.includes('off screen') ? silentStart() : heldStart())
+        expect(production.getServerSyncController().snapshot().progress?.active).toEqual(['applying'])
+        await vi.advanceTimersByTimeAsync(20_000)
+        fail(timeout); await settle()
+        expect(production.getServerSyncController().snapshot()).toMatchObject({ error: 'server-timeout', progress: undefined, lastSuccessAt: undefined })
+        expect(transferred()).toEqual(new Set())
+    })
+    it.each(['another target takes over', 'the library is replaced', 'a file is imported'])('lets the activation end while a restore holds sync before %s', async change => {
+        await heldStart()
+        const { runContentImport } = await import('../contentImportOperation')
+        let changed = false
+        const changing = (change.startsWith('another') ? f.transport!.fenceOldJobs(bindingContext())
+            : change.startsWith('the library') ? production.holdServerSync()
+                : runContentImport('synthetic.risum', {}, async () => 'imported')).then(() => { changed = true })
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(changed).toBe(false)
+        answer(); await changing
+        expect(activations()).toBe(1)
+    })
+    it.each(['Sync now', 'the exit drain'])('asks the server again when the held activation fails under %s', async request => {
+        await heldStart()
+        const asked = request === 'Sync now' ? production.retryServerSync()
+            : production.createServerSyncExitDrainAdapter().drain({ revision: 1, libraryEpoch: 'library', selectionEpoch: '0', selectionId: 'server' }, new AbortController().signal)
+        const outcome = asked.then(value => ({ value }), (error: unknown) => ({ error }))
+        await vi.advanceTimersByTimeAsync(20_000)
+        fail(timeout)
+        expect(await outcome).toEqual({ value: request === 'Sync now' ? undefined : { kind: 'complete' } })
+        expect(activations()).toBe(2)
     })
 })
 describe('server sync pause', () => {
