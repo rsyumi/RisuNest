@@ -3144,7 +3144,7 @@ describe('Chats imperative mount lifecycle', () => {
                     expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
                 })
             }
-            return { scrollParent, row, settle, scroll, grow, commit, place, offset: () => top(row(at)!) }
+            return { scrollParent, messages, row, settle, scroll, grow, commit, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -3242,6 +3242,21 @@ describe('Chats imperative mount lifecycle', () => {
             expect(row('message-196').getBoundingClientRect().top).toBe(place)
             grow(Number(row('message-198').dataset.chatIndex), 600)
             expect(row('message-196').getBoundingClientRect().top).toBe(place)
+        })
+
+        test.each(['ios', 'windows'] as const)('stays above a message that is drawn again and gets its height later on %s', async (os) => {
+            const { row, settle, scroll, grow, messages } = await reopen({ os, at: 195, place: 0 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-300)
+            const place = row(195)!.getBoundingClientRect().top, drawn = chatMountProbe.mounts.length
+            chatMountProbe.holdDisplay = false
+            ;(mounted as HarnessInstance).setMessages(messages.with(199, { ...messages[199], disabled: true }))
+            await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn))
+            await nextFrame()
+            grow(199, 900)
+            await nextFrame()
+            await nextFrame()
+            expect(row(195)!.getBoundingClientRect().top).toBe(place)
         })
 
         // Desktop WebKit scrolls outside the page, which a correction would set back. It waits until the wheel rests.

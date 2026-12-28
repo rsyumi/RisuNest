@@ -1728,6 +1728,8 @@
                             chatView.rendered(key, chatViewReport)
                             return
                         }
+                        // A message that is drawn again can get its height later still.
+                        if (mountInstances.has(key) && !isAtListEnd() && !isScrolled()) expectLateHeights()
                         releaseRowRuntimeState(key, true)
                         unmountInstance(key)
                         element.replaceChildren()

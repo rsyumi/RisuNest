@@ -61,6 +61,20 @@ test('a last message that is drawn again where it is keeps the reading place at 
     expect(errors).toEqual([])
 })
 
+test('a last message that is drawn again where it is and grows later leaves a reader above it where they are', async ({ page }) => {
+    const errors = await open(page, '?whole')
+    await page.mouse.wheel(0, -700)
+    await expect.poll(() => position(page)).toBeLessThan(-800)
+    await wheelRest(page)
+    const read = await page.evaluate(() => Number([...window.chatPlace.list.querySelectorAll<HTMLElement>('[data-message]')].find(row => row.getBoundingClientRect().bottom > 0)!.dataset.message))
+    const place = await top(page, read)
+    await page.evaluate(() => window.chatPlace.changeLast('60+800'))
+    await expect(page.locator('[data-message="29"]')).toHaveText('60+800')
+    await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
+    await expect.poll(async () => Math.abs(await top(page, read) - place)).toBeLessThan(1)
+    expect(errors).toEqual([])
+})
+
 for (const reader of ['last message', 'message before the last one']) test(`a removed earlier message leaves the reader at the ${reader}`, async ({ page }) => {
     const errors = await open(page)
     await page.evaluate(() => window.chatPlace.replaceLast('reply', 1500))
