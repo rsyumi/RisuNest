@@ -23,6 +23,11 @@ export default defineConfig(({ mode }) => {
                 if (/\/src\/lib\/Others\/(?:MonacoEditor|TextEditorMonaco)\.svelte$/.test(owner) && ['src/ts/gui/codearea/cbsMonaco', 'src/ts/gui/colorscheme', 'src/lang'].includes(source)) {
                     return adapter('monacoAdapters.ts')
                 }
+                if (owner.endsWith('/src/lib/ChatScreens/Chats.svelte')) {
+                    if (source === 'src/ts/characters') return adapter('chatPlaceAdapters.ts')
+                    if (source === './Chat.svelte') return resolve(import.meta.dirname, 'ChatPlaceRow.svelte').replaceAll('\\', '/')
+                    if (source === './ChatConversationStart.svelte') return resolve(import.meta.dirname, 'Empty.svelte').replaceAll('\\', '/')
+                }
                 if (owner.endsWith('/src/ts/ui/modalNavigation.ts') && /(?:^|\/)stores\.svelte$/.test(source)) {
                     return adapter('modalNavigationAdapters.ts')
                 }
@@ -72,7 +77,7 @@ export default defineConfig(({ mode }) => {
             outDir: resolve(import.meta.dirname, '../../.tmp/test-results/browser/dist'), emptyOutDir: true,
             rollupOptions: {
                 preserveEntrySignatures: 'strict',
-                input: [resolve(import.meta.dirname, 'imageFormats.html'), resolve(import.meta.dirname, 'index.html'), resolve(import.meta.dirname, 'dragDrop.html'), resolve(import.meta.dirname, 'chatList.html'), resolve(import.meta.dirname, 'sidebarTouch.html'), resolve(import.meta.dirname, 'modalNavigation.html'), resolve(import.meta.dirname, 'lazyApp.html'), resolve(import.meta.dirname, 'monaco.html'), resolve(import.meta.dirname, 'settledThought.html'), resolve(import.meta.dirname, 'switchContainment.html'), resolve(import.meta.dirname, 'chatRendering.html'), resolve(import.meta.dirname, 'presetList.html'), resolve(import.meta.dirname, 'chatPane.html'), resolve(import.meta.dirname, 'elementInspection.html'), resolve(import.meta.dirname, 'screenCapture.html')],
+                input: [resolve(import.meta.dirname, 'imageFormats.html'), resolve(import.meta.dirname, 'index.html'), resolve(import.meta.dirname, 'dragDrop.html'), resolve(import.meta.dirname, 'chatList.html'), resolve(import.meta.dirname, 'sidebarTouch.html'), resolve(import.meta.dirname, 'modalNavigation.html'), resolve(import.meta.dirname, 'lazyApp.html'), resolve(import.meta.dirname, 'monaco.html'), resolve(import.meta.dirname, 'settledThought.html'), resolve(import.meta.dirname, 'switchContainment.html'), resolve(import.meta.dirname, 'chatRendering.html'), resolve(import.meta.dirname, 'presetList.html'), resolve(import.meta.dirname, 'chatPane.html'), resolve(import.meta.dirname, 'chatPlace.html'), resolve(import.meta.dirname, 'elementInspection.html'), resolve(import.meta.dirname, 'screenCapture.html')],
             },
         },
     }
