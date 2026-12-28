@@ -310,7 +310,7 @@
     let lastScrollTop = 0
     /** How high the content of the list was at `lastScrollTop`. */
     let lastScrollHeight = 0
-    let scrollHeightChangedAt = Number.NEGATIVE_INFINITY
+    let heightChanges: { list: number, rows: number, until: number }[] = []
     /**
      * The `positionGeneration` in which rows were drawn again, a new last message came, a chat was opened again at its place
      * or the list changed its width. The rows can get their height late.
@@ -1007,8 +1007,32 @@
     function notePosition(): void {
         lastScrollTop = scrollPosition()
         const height = scrollContainer?.scrollHeight ?? 0
-        if (height !== lastScrollHeight) scrollHeightChangedAt = performance.now()
+        noteHeightChange(Math.abs(height - lastScrollHeight), 0)
         lastScrollHeight = height
+    }
+
+    function noteHeightChange(list: number, rows: number): void {
+        if (list === 0 && rows === 0) return
+        const now = performance.now(), change = { list, rows, until: Number.POSITIVE_INFINITY }
+        heightChanges = [...heightChanges.filter(({ until }) => now <= until), change]
+        // The browser moves the list for it in the next frame, and tells that in the one after. A chat that opens cancels scheduled frames.
+        requestAnimationFrame(() => requestAnimationFrame(() => { change.until = performance.now() + SCROLL_ANIMATION_GAP_MS }))
+    }
+
+    /**
+     * The farthest that the browser can move the list for the heights that changed just now. The height of the list alone
+     * does not tell it: a message that grows and another one that shrinks leave it as it is.
+     */
+    function heightMove(): number {
+        const now = performance.now()
+        let ofList = Math.abs((scrollContainer?.scrollHeight ?? 0) - lastScrollHeight)
+        let ofRows = 0
+        for (const { list, rows, until } of heightChanges) {
+            if (now > until) continue
+            ofList += list
+            ofRows += rows
+        }
+        return Math.max(ofList, ofRows)
     }
 
     function isAtListEnd(): boolean {
@@ -1039,12 +1063,13 @@
     /** Whether the browser moved the list for new heights, to keep a row that it chose in place, and not the reader. */
     function isMovedByHeight(): boolean {
         if (!scrollContainer || scrollPointerHeld) return false
-        const now = performance.now()
         // A correction can have noted the new height before the browser moves the list for it.
-        if (scrollContainer.scrollHeight === lastScrollHeight && now - scrollHeightChangedAt > SCROLL_ANIMATION_GAP_MS) return false
+        const most = heightMove()
+        if (most === 0) return false
         // The move for a new width can be told before that width.
         return scrollContainer.clientWidth !== containerWidth ||
-            (isUnsettled() && now - Math.max(userScrollIntentAt, readerScrollAt) > READER_SCROLL_REST_MS)
+            (isUnsettled() && Math.abs(scrollPosition() - lastScrollTop) <= most + 1 &&
+                performance.now() - Math.max(userScrollIntentAt, readerScrollAt) > READER_SCROLL_REST_MS)
     }
 
     /** Whether somebody scrolled, also when the event is still to come. While iOS holds a place only input counts. */
@@ -3234,6 +3259,7 @@
     function handleResize(entries: ResizeObserverEntry[]): void {
         let changed = false
         let heightChange = 0
+        let changedHeights = 0
         let containerRect: DOMRect | undefined
         let remeasuredRows: Set<HTMLElement> | undefined
         for (const entry of entries) {
@@ -3278,6 +3304,7 @@
                 delete element.dataset.chatMeasuringContent
             if (unchanged || skipped) continue
             const previousHeight = measuredHeights.get(key)
+            changedHeights += Math.abs(height - (previousHeight ?? measuredHeightIndices.get(index) ?? ESTIMATED_MESSAGE_HEIGHT))
             if (!measuringContent && previousHeight !== undefined && scrollContainer) {
                 containerRect ??= scrollContainer.getBoundingClientRect()
                 if (isOutsideViewport(element.getBoundingClientRect(), containerRect)) heightChange += height - previousHeight
@@ -3292,6 +3319,7 @@
             measuredHeightIndexByKey.set(key, index)
             changed = true
         }
+        noteHeightChange(0, changedHeights)
         watchScrollShift(heightChange)
         if (!changed) return
         keepHeldPlace()
@@ -3406,11 +3434,16 @@
         }
         releasePlace()
         if (!scrollContainer || suppressScroll || finishViewportLayoutChange || !viewportResult) return
-        // Layout and browser scroll anchoring also emit scroll events. Only input
-        // or an explicit jump transfers initial positioning to a history anchor.
+        // Layout and browser scroll anchoring also emit scroll events. Only input, an explicit jump or
+        // a move that no height explains transfers initial positioning to a history anchor: the search
+        // of the browser, its middle button, a selection drawn upwards, a screen reader or a plugin.
         if (initialLatestFollow) {
-            keepInitialLatestPosition()
-            return
+            const moved = -scrollPosition()
+            const isBrowser = isOpening() || scrollContainer.clientWidth !== containerWidth || moved <= heightMove()
+            if (isBrowser) keepInitialLatestPosition()
+            // A smooth scroll starts with less than a pixel, and would end if the list went back.
+            if (isBrowser || moved <= 1) return
+            initialLatestFollow = false
         }
         if (currentPendingJump()) return
         const currentTop = scrollPosition()
@@ -3424,11 +3457,8 @@
             return
         }
         // Browser scroll anchoring also moves the position while rows grow.
-        const now = performance.now()
-        if (scrollPointerHeld || now - userScrollIntentAt < USER_SCROLL_INTENT_MS) {
-            readerScrollAt = now
-            onScrollMove?.()
-        } else if (isTouchScrolling()) readerScrollAt = now
+        readerScrollAt = performance.now()
+        if (scrollPointerHeld || readerScrollAt - userScrollIntentAt < USER_SCROLL_INTENT_MS) onScrollMove?.()
         positionGeneration += 1
         pendingSourceHandoffAnchor = null
         pendingMissingRowsAnchor = null

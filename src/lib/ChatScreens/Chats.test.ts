@@ -3206,6 +3206,20 @@ describe('Chats imperative mount lifecycle', () => {
             expect(offset()).toBe(place + 300)
         })
 
+        test.each([
+            { name: 'the browser moves the list for it', by: -60, moved: 0 },
+            // The search of the browser, a selection drawn upwards or a screen reader gives no other sign.
+            { name: 'somebody scrolls farther than that', by: -500, moved: 500 },
+        ])('moves by $moved px when a message grows by 60 px and $name', async ({ by, moved }) => {
+            const { row, settle, scroll, grow, place, offset } = await reopen({ os: 'windows' })
+            await settle(index => index > 100, () => [101, 102, 103].every(index => !row(index)!.dataset.chatHeightPending))
+            grow(103, 160)
+            await scroll(by)
+            await nextFrame()
+            await nextFrame()
+            expect(offset()).toBe(place + moved)
+        })
+
         test('is reached once a long last message has its height', async () => {
             const { row, settle, place, offset } = await reopen({ at: 198, shown: 144, longLast: 800 })
             await settle(index => index === 199, () => !row(199)!.dataset.chatHeightPending)
@@ -4251,6 +4265,7 @@ describe('Chats imperative mount lifecycle', () => {
         'jump',
         'text-tab',
         'text-arrow',
+        'search',
     ])(
         'keeps the initial latest message visible through delayed layout until %s navigation',
         async (intent) => {
@@ -4337,10 +4352,21 @@ describe('Chats imperative mount lifecycle', () => {
                     }),
                 )
             }
-            if (intent === 'handoff') {
+            // The list keeps its height: one row grows by what others lose.
+            const resizeRows = () => {
+                for (const [offset, height] of [1_300, 50, 50, 50, 50].entries()) {
+                    const row = target.querySelector<HTMLElement>(`[data-chat-index="${100 + offset}"]`)!
+                    observer.emit(row, 300)
+                    observer.emit(row, height)
+                }
+            }
+            if (intent === 'search') resizeRows()
+            if (intent === 'handoff' || intent === 'search') {
                 const replacementCharacter = makeCharacter(
                     structuredClone(messages),
                 )
+                // Another chat takes over with its own frames.
+                if (intent === 'search') replacementCharacter.chats[0].id = 'another-chat'
                 const { source: replacementSource } =
                     makeViewportSource(replacementCharacter)
                 source.dispose()
@@ -4350,14 +4376,32 @@ describe('Chats imperative mount lifecycle', () => {
                 )
                 await domSettled()
             }
+            if (intent === 'search') {
+                // Its messages are drawn, and those heights are too old to explain a move.
+                await vi.waitFor(() => {
+                    for (const [id, callback] of [...frames]) {
+                        frames.delete(id)
+                        callback(performance.now())
+                    }
+                    expect(target.querySelector('[data-chat-index]')).not.toBeNull()
+                    expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
+                })
+                vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 500)
+            }
             const jump =
                 intent === 'jump'
                     ? (mounted as HarnessInstance).jumpTo(100)
                     : undefined
-            // WebView scroll anchoring and genuine input both dispatch scroll events.
-            // Only the explicit input above transfers ownership away from initial layout.
+            // WebView scroll anchoring and genuine input both dispatch scroll events. Only the explicit input above,
+            // or a move that no height explains, transfers ownership away from initial layout.
+            if (intent === 'layout' || intent === 'handoff' || intent === 'text-arrow') resizeRows()
             scrollParent.scrollTop = -1_981
             scrollParent.dispatchEvent(new Event('scroll'))
+            // The rows of the other chat have no layout here, only the scroll itself counts.
+            if (intent === 'search') {
+                expect(scrollParent.scrollTop).toBe(-1_981)
+                return
+            }
             for (let step = 0; step < 4; step++) {
                 await domSettled()
                 for (const [id, callback] of [...frames]) {
