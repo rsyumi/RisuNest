@@ -578,7 +578,14 @@ const transport: SyncBindingTransport = {
         checkResumedReceiveContext(c)
         if (canStartPluginsOffline(startupFailure)) return
         try { await transport.receiveAvailableChanges!(c) }
-        catch (value) { checkReceiveContext(c); if (startupFailure !== value || !canStartPluginsOffline(value)) throw value }
+        catch (value) {
+            checkReceiveContext(c)
+            if (startupFailure === value && canStartPluginsOffline(value)) return
+            if (!syncingNow) throw value
+            // Sync now ended this receive to start its own.
+            await syncingNow.catch(() => {})
+            return transport.preparePluginStartup!(c)
+        }
     },
     async publishInitialSharedState(c) {
         pausedByUser = c.state.paused === true
@@ -613,6 +620,10 @@ const transport: SyncBindingTransport = {
                 attemptFailed = true
                 // The receive that activates the binding again clears it.
                 scheduler.reportFailure(value, 'pull')
+            }
+            // Reauthorizing the same device preserves its authority, so activation clears only a credential stop.
+            if (binding && settingsResolvedFailure({ code: scheduler.blockedCode() })) {
+                scheduler.reset(); error = ''; hydrationError = ''; outageConfirmed = false
             }
             persistedBinding = c.state; hydrationPending = true
             if (!c.holdAutomaticSync) { await updateForeground(!isPageHidden()); scheduler.remoteHint() }
@@ -697,8 +708,11 @@ export async function switchServerSyncLibraryFormat(): Promise<void> {
     await invoke('server_sync_lww_switch_format', { request: header() })
     checkContext(captured)
 }
+let syncingNow: Promise<void> | undefined
 export function retryServerSync(): Promise<void> {
-    return runWithMobileBackgroundTask('sync', () => syncServerNow(), undefined, true)
+    const current: Promise<void> = runWithMobileBackgroundTask('sync', () => syncServerNow(), undefined, true)
+        .finally(() => { if (syncingNow === current) syncingNow = undefined })
+    return syncingNow = current
 }
 async function syncServerNow(): Promise<void> {
     await controller.ensureStatus()
