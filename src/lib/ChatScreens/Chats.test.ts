@@ -3244,7 +3244,7 @@ describe('Chats imperative mount lifecycle', () => {
             expect(row('message-196').getBoundingClientRect().top).toBe(place)
         })
 
-        // Desktop WebKit scrolls outside the page, which a correction would set back.
+        // Desktop WebKit scrolls outside the page, which a correction would set back. It waits until the wheel rests.
         test.each([
             { os: 'macos', wheel: 'turns', rest: 0, corrected: false }, { os: 'macos', wheel: 'has stopped', rest: 500, corrected: true },
             { os: 'windows', wheel: 'turns', rest: 0, corrected: true },
@@ -3256,10 +3256,16 @@ describe('Chats imperative mount lifecycle', () => {
             await scroll(-300)
             await commit(messages => { messages.splice(3, 1) })
             clock.mockReturnValue(start + rest)
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            onTestFinished(() => { vi.useRealTimers() })
             grow(197, 600)
             await nextFrame()
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(corrected ? -800 : -300)
+            if (corrected) return
+            clock.mockReturnValue(start + 400)
+            vi.advanceTimersByTime(400)
+            expect(scrollParent.scrollTop).toBe(-800)
         })
 
         test.each([
@@ -3294,6 +3300,30 @@ describe('Chats imperative mount lifecycle', () => {
             await nextFrame()
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(0)
+        })
+
+        test('is reached by a late height after the list reported its first width', async () => {
+            const { scrollParent, settle, grow, place, offset } = await reopen({ os: 'windows', at: 198, shown: 144, longLast: 60 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            expect(scrollParent.scrollTop).toBe(0)
+            expect(offset()).not.toBe(place)
+            Object.defineProperty(scrollParent, 'clientWidth', { value: 500 })
+            TestResizeObserver.instances[0].emit(scrollParent, 500)
+            grow(199, 800)
+            await nextFrame()
+            await nextFrame()
+            expect(offset()).toBe(place)
+        })
+
+        test.each([0, 12])('is the end of the chat when another screen replaces it %i px above the end', async (up) => {
+            const { settle, scroll } = await reopen({ os: 'windows', at: 195, place: 0 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-300)
+            await scroll(300 - up)
+            const { chaId, chats } = (mounted as HarnessInstance).getCurrentCharacter()
+            await unmount(mounted!)
+            mounted = undefined
+            expect(chatScreenState.readAnchor({ characterId: chaId, conversationId: chats[0].id! })).toMatchObject({ latest: true })
         })
 
         test('is the new one when the chat is left after a scroll', async () => {

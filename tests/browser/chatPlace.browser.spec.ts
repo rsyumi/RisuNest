@@ -188,10 +188,10 @@ for (const { prior, up, name, change } of [
     expect(errors).toEqual([])
 })
 
-test('a reader above the end stays at the message when the list gets narrower and wide again', async ({ page }) => {
+for (const up of [600, 700, 800, 900]) test(`a reader above the end stays at the message when the list gets narrower and wide again (${up})`, async ({ page }) => {
     const errors = await open(page)
-    await page.mouse.wheel(0, -600)
-    await expect.poll(() => position(page)).toBeLessThan(-700)
+    await page.mouse.wheel(0, -up)
+    await expect.poll(() => position(page)).toBeLessThan(-up - 100)
     await wheelRest(page)
     const read = await page.evaluate(() => {
         const start = (row: Element) => Math.abs(row.getBoundingClientRect().top)
@@ -243,6 +243,80 @@ for (const again of [false, true]) for (const change of ['swiped to', 'followed 
     await expect(page.getByText('1500', { exact: true })).toHaveCount(1)
     await wheelRest(page)
     expect(Math.abs(await top(page, 28) - place)).toBeLessThan(1)
+    expect(errors).toEqual([])
+})
+
+/** Leaves the chat for another one or another screen, and opens it again. */
+const awayAndBack = async (page: Page, to: string, meanwhile?: () => Promise<void>) => {
+    if (to === 'another chat') return await page.evaluate(() => window.chatPlace.reopen())
+    await page.evaluate(() => window.chatPlace.leave())
+    await meanwhile?.()
+    await page.evaluate(() => window.chatPlace.comeBack())
+}
+const drawn = async (page: Page) => {
+    await expect(page.locator('[data-chat-height-pending], [data-growing]')).toHaveCount(0)
+    await wheelRest(page)
+}
+
+// The last message has a high picture and is drawn after the ones above it.
+for (const to of ['another chat', 'another screen']) for (const comes of [false, true]) test(`a chat that was left at its end for ${to} opens at its end while its messages are drawn${comes ? ' and another one comes' : ''}`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setViewportSize({ width: 800, height: 700 })
+    await page.goto('/chatPlace.html?slow&picture=29')
+    const last = page.locator('[data-message="29"]')
+    await expect(last).toHaveText('60+1500')
+    await drawn(page)
+    await page.mouse.move(400, 300)
+    await page.mouse.wheel(0, -200)
+    await expect.poll(() => position(page)).toBeLessThan(-100)
+    await wheelRest(page)
+    await page.mouse.wheel(0, 2000)
+    await expect.poll(() => position(page)).toBe(0)
+    await awayAndBack(page, to)
+    await expect(page.locator('[data-message="28"]')).toHaveText('300')
+    if (comes) await page.evaluate(() => window.chatPlace.append('reply', 200))
+    await expect(last).toHaveText('60+1500')
+    if (comes) await expect(page.locator('[data-message="30"]')).toHaveText('200')
+    await drawn(page)
+    // The other message can come after the last one was drawn, and is below it then.
+    const end = await last.evaluate(element => element.getBoundingClientRect().bottom)
+    expect(end).toBeLessThanOrEqual(701)
+    expect(end).toBeGreaterThanOrEqual(comes ? 499 : 699)
+    expect(errors).toEqual([])
+})
+
+for (const to of ['another chat', 'another screen']) for (const comes of ['', 'another one', 'another last one']) test(`a chat that was left above its end for ${to} opens at its place while its messages are drawn${comes && ` and ${comes} comes`}`, async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    await page.setViewportSize({ width: 800, height: 700 })
+    await page.goto('/chatPlace.html?slow&picture=29')
+    await drawn(page)
+    await page.mouse.move(400, 300)
+    await page.mouse.wheel(0, -1800)
+    await expect.poll(() => position(page)).toBeLessThan(-1700)
+    await wheelRest(page)
+    const place = await top(page, 27)
+    await awayAndBack(page, to)
+    if (comes) await page.evaluate(comes => comes === 'another one' ? window.chatPlace.append('reply', 900) : window.chatPlace.replaceLast('reply', 900), comes)
+    await expect(page.locator('[data-message="27"]')).toHaveText('300')
+    await drawn(page)
+    expect(Math.abs(await top(page, 27) - place)).toBeLessThanOrEqual(1)
+    expect(errors).toEqual([])
+})
+
+for (const up of [0, 12]) test(`a chat that was left ${up} px above its end for another screen opens at its end after a long message came`, async ({ page }) => {
+    const errors = await open(page)
+    await scrollToEnd(page)
+    if (up) {
+        await page.mouse.wheel(0, -up)
+        await expect.poll(() => position(page)).toBe(-up)
+        await wheelRest(page)
+    }
+    await awayAndBack(page, 'another screen', () => page.evaluate(() => window.chatPlace.append('reply', 1500)))
+    await expect(page.locator('[data-message="30"]')).toHaveText('1500')
+    await drawn(page)
+    expect(await position(page)).toBe(0)
     expect(errors).toEqual([])
 })
 
