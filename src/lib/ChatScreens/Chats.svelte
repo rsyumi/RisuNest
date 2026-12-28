@@ -2003,11 +2003,13 @@
     function releaseRowReservations(elements: HTMLElement[], watch = true): void {
         if (elements.length === 0) return
         // A reply that is drawn again and again has its height already.
-        if (elements.some((element) => element.dataset.chatHeightPending === 'true')) {
+        const isReserved = elements.some((element) => element.dataset.chatHeightPending === 'true')
+        if (isReserved) {
             if (heldPlace) holdLonger()
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
-        const anchor = initialLatestFollow || currentPendingJump() ? null : settledAnchor()
+        // A row without a reservation has moved the others already, and only the noted place tells where they were.
+        const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = element.getBoundingClientRect()
