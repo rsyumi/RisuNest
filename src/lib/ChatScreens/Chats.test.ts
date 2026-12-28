@@ -3220,6 +3220,18 @@ describe('Chats imperative mount lifecycle', () => {
             expect(offset()).toBe(place + moved)
         })
 
+        // Its picture comes between the rows that are drawn, before the browser reports the new height.
+        test('leaves the end of the chat to a message that grew before the next row is drawn', async () => {
+            const { scrollParent, settle, scroll } = await reopen({ os: 'windows', at: 195, place: 0, longLast: 100 })
+            await settle(index => index > 190 && index !== 194, () => [193, 195, 196, 197, 198, 199].every(index => !target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)?.dataset.chatHeightPending))
+            await scroll(-100)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+            await scroll(100)
+            heights.set(197, 460)
+            await settle(index => index === 194, () => !target.querySelector<HTMLElement>('[data-chat-index="194"]')!.dataset.chatHeightPending)
+            expect(scrollParent.scrollTop).toBe(0)
+        })
+
         test('is reached once a long last message has its height', async () => {
             const { row, settle, place, offset } = await reopen({ at: 198, shown: 144, longLast: 800 })
             await settle(index => index === 199, () => !row(199)!.dataset.chatHeightPending)

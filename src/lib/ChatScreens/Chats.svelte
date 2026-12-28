@@ -1136,6 +1136,12 @@
         return isAtListEnd() || isUnsettled() ? viewportAnchor ?? shown : shown
     }
 
+    /** The place to keep when heights change. A message that grew by itself has left the list at its end. */
+    function settledAnchor(): ChatViewportAnchor | null {
+        const anchor = readingAnchor()
+        return anchor && !heldPlace && !isUnsettled() && !isTooShort() ? captureDomAnchor() : anchor
+    }
+
     /** The rows of the chat that can be drawn now. */
     function loadedRows(sourceSnapshot: ConversationViewportSnapshot | null) {
         return sourceSnapshot
@@ -2001,7 +2007,7 @@
             if (heldPlace) holdLonger()
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
-        const anchor = initialLatestFollow || currentPendingJump() ? null : readingAnchor()
+        const anchor = initialLatestFollow || currentPendingJump() ? null : settledAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = element.getBoundingClientRect()
@@ -3189,9 +3195,7 @@
     function refreshViewportHeights(): void {
         if (!viewportResult || !chatBody) return
         // A height can move the view without a scroll. The rows are those of the place that is shown then.
-        let anchor = initialLatestFollow ? null : readingAnchor()
-        // A message that grows by itself leaves the list at its end.
-        if (anchor && !heldPlace && !isUnsettled() && !isTooShort()) anchor = captureDomAnchor()
+        const anchor = initialLatestFollow ? null : settledAnchor()
         if (anchor) {
             viewportAnchor = anchor
             notePlaceEnd()
