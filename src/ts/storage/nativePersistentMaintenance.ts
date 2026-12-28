@@ -389,11 +389,16 @@ function whenIdle(run: () => void): void {
 export function schedulePeriodicNativeSnapshot(): void {
     let queued = false
     const sweep = async () => {
+        const waitForStore = () => globalThis.setTimeout(requestSweep, 1000)
         try {
             const more = await invoke<boolean | null>('pds_message_object_sweep')
             if (more === true) requestSweep()
-            if (more === null) globalThis.setTimeout(requestSweep, 1000)
+            if (more === null) waitForStore()
         } catch (error) {
+            if ((error as { code?: unknown } | null)?.code === 'commit-busy') {
+                waitForStore()
+                return
+            }
             console.error('Periodic native object sweep failed', error)
         }
     }
