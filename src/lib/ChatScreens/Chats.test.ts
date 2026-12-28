@@ -3327,13 +3327,16 @@ describe('Chats imperative mount lifecycle', () => {
             expect(scrollParent.scrollTop).toBe(top)
         })
 
-        test.each(['jumpToLatestMessage', 'jumpToBottom'] as const)('is the end of the chat after %s while a message above gets its height', async (jump) => {
+        test.each([
+            { jump: 'jumpToLatestMessage', what: 'a message above gets its height', index: 197 }, { jump: 'jumpToBottom', what: 'a message above gets its height', index: 197 },
+            { jump: 'jumpToLatestMessage', what: 'the last message is written on', index: 199 }, { jump: 'jumpToBottom', what: 'the last message is written on', index: 199 },
+        ] as const)('is the end of the chat after $jump while $what', async ({ jump, index }) => {
             const { scrollParent, settle, grow } = await reopen({ os: 'windows' })
             await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
             chatMountProbe.holdDisplay = false
             await (mounted as HarnessInstance)[jump]()
             expect(scrollParent.scrollTop).toBe(0)
-            grow(197, 600)
+            grow(index, 600)
             await nextFrame()
             await nextFrame()
             expect(scrollParent.scrollTop).toBe(0)

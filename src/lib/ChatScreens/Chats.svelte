@@ -3678,6 +3678,7 @@
                 expectLateHeights()
                 if (index === totalMessages - 1) {
                     releasePlace()
+                    if (options.latest) stayAtEnd()
                 } else releasePlaceAtEnd()
                 return true
             }
