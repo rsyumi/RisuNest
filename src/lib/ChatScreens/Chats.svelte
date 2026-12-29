@@ -2014,8 +2014,8 @@
             if (heldPlace) holdLonger()
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
-        // A row without a reservation has moved the others already, and only the noted place tells where they were.
-        const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved ? settledAnchor() : readingAnchor()
+        // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
+        const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
         const reserved = elements.map((element) => {
             const rect = element.getBoundingClientRect()
