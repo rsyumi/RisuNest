@@ -53,6 +53,15 @@ describe('runtime error handling', () => {
         expect(h.recordError).toHaveBeenCalledExactlyOnceWith('Uncaught error: Synthetic script failure')
     })
 
+    it('records a script error without any detail and presents one with a place', () => {
+        const h = harness()
+        h.target.dispatchEvent(new ErrorEvent('error', { message: 'Script error.' }))
+        expect(h.recordError).toHaveBeenCalledExactlyOnceWith('Uncaught error: Script error.')
+        expect(h.showError).not.toHaveBeenCalled()
+        h.target.dispatchEvent(new ErrorEvent('error', { message: 'Script error.', filename: 'tauri://localhost/assets/chat.js', lineno: 3 }))
+        expect(h.showError).toHaveBeenCalledExactlyOnceWith('Script error.')
+    })
+
     it('still presents an Error object that carries a ResizeObserver loop message', () => {
         const h = harness()
         const error = new Error('ResizeObserver loop completed with undelivered notifications.')

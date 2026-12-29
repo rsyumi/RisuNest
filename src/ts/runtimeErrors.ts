@@ -6,6 +6,11 @@ const BENIGN_ERROR_MESSAGES = new Set([
     'ResizeObserver loop limit exceeded',
 ])
 
+/** WebKit reports a failure inside its own media controls like this, without an error object or a place. */
+function isOpaque(event: ErrorEvent): boolean {
+    return event.error == null && event.message === 'Script error.' && !event.filename && !event.lineno
+}
+
 function describeError(error: unknown): string {
     if (typeof error === 'string') return error.slice(0, MAX_ERROR_CHARS)
     if (error instanceof Error) {
@@ -38,6 +43,7 @@ export function registerRuntimeErrorHandlers(
         if (event.error == null && BENIGN_ERROR_MESSAGES.has(event.message)) return
         const error = event.error ?? (event.message || 'Unknown runtime error')
         report('Uncaught error', error)
+        if (isOpaque(event)) return
         if (typeof Worker === 'undefined' || !(event.target instanceof Worker)) {
             showError(error)
         }
