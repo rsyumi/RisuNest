@@ -3382,6 +3382,56 @@ describe('Chats imperative mount lifecycle', () => {
             expect(scrollParent.scrollTop).toBe(0)
         })
 
+        const mouse = (type: string, clientY: number, init: PointerEventInit = {}) =>
+            new PointerEvent(type, { bubbles: true, pointerType: 'mouse', clientY, buttons: 1, ...init })
+        test.each<{ name: string; top: number; act: (row: HTMLElement) => void }>([
+            { name: 'a selection is drawn upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', -10))
+            } },
+            { name: 'the middle button pulls upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 4 }))
+            } },
+            { name: 'the mouse goes up after a click with the middle button', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointerup', 400, { button: 1, buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 0 }))
+            } },
+            { name: 'a message is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 398))
+            } },
+            { name: 'the middle button is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+            } },
+            { name: 'a selection was drawn', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointerup', 360, { buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            { name: 'a button was released outside the window', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            ...(['pointercancel', 'blur'] as const).map(type => ({ name: `a selection ended with ${type}`, top: 0, act: (row: HTMLElement) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                window.dispatchEvent(new Event(type))
+            } })),
+        ])('is $top at the end of the chat when the list moves up 20 px while a message grows and $name', async ({ top, act }) => {
+            const { scrollParent, row, settle, scroll, grow } = await reopen({ os: 'windows' })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            act(row(199)!)
+            grow(199, 600)
+            await scroll(-20)
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
         test('is the end of the chat again a second after another last message', async () => {
             const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
             await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
