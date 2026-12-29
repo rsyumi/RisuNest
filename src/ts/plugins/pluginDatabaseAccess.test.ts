@@ -572,9 +572,15 @@ describe('plugin unit writes with read provenance', () => {
         expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
     })
 
-    it.each(['archived predecessor', 'trashed configured order'])(
-        'admits a no-read chat write by pinned order with %s and keeps later unrelated edits',
-        async (order) => {
+    it.each([
+        ['archived predecessor', 'setChatToIndex', false],
+        ['trashed configured order', 'setChatToIndex', false],
+        ['archived predecessor', 'setChatToIndex', true],
+        ['archived predecessor', 'setCharacterToIndex', true],
+        ['archived predecessor', 'setDatabase', true],
+    ] as const)(
+        'admits a no-read chat write by pinned order with %s and keeps later unrelated edits (%s, messages not loaded: %s)',
+        async (order, setter, windowed) => {
             const harness = createHarness({ unitIntent: true })
             const archived = makeCharacter('archived')
             const other = makeCharacter('other')
@@ -589,28 +595,36 @@ describe('plugin unit writes with read provenance', () => {
             liveTarget.chats.reverse()
             const liveChat = liveTarget.chats.find(chat => chat.id === 'target-chat-a')!
             liveChat.note = 'Unsaved call-boundary note'
+            const submitted = structuredClone(liveChat)
+            submitted.name = 'Plugin edit'
+            if (windowed) liveTarget.chats[liveTarget.chats.indexOf(liveChat)] = createMetadataOnlySelectedConversation(liveChat)
+            const character = structuredClone(target)
+            character.chats[1] = submitted
             harness.compatibilityDatabase.characters = order === 'archived predecessor'
                 ? [archived, other, liveTarget]
                 : [liveTarget, other]
-            const submitted = structuredClone(liveChat)
-            submitted.name = 'Plugin edit'
             const flush = deferred<void>()
             harness.flushPendingData.mockReturnValueOnce(flush.promise)
+            harness.prepareAuthoritativeDatabaseUpdate.mockImplementationOnce(async (update) => {
+                await flush.promise
+                return update
+            })
 
-            const writing = harness.access.setChatToIndex(1, 1, submitted, callContext())
+            const writing = setter === 'setChatToIndex' ? harness.access.setChatToIndex(1, 1, submitted, callContext())
+                : setter === 'setCharacterToIndex' ? harness.access.setCharacterToIndex(1, character, callContext())
+                : harness.access.setDatabase({ characters: structuredClone([other, character]) }, ['characters'])
             liveChat.note = 'Edit after admission'
-            await vi.waitFor(() => expect(harness.flushPendingData).toHaveBeenCalledOnce())
+            await vi.waitFor(() => expect(setter === 'setDatabase' ? harness.prepareAuthoritativeDatabaseUpdate : harness.flushPendingData)
+                .toHaveBeenCalledOnce())
             const persistedChat = target.chats.find(chat => chat.id === submitted.id)!
             persistedChat.note = liveChat.note
             persistedChat.message.push({ role: 'char', data: 'Reply during flush' })
             flush.resolve()
             await writing
 
-            expect(harness.commitPersistentUnitIntent).toHaveBeenCalledExactlyOnceWith(
-                'plugin-setChatToIndex',
-                [{ key: '["conversation","target","target-chat-a","name"]', type: 'set', value: 'Plugin edit' }],
-                [], [],
-            )
+            expect(harness.commitPersistentUnitIntent.mock.calls.map(([, units, , messages]) => [units, messages])).toEqual([[
+                [{ key: '["conversation","target","target-chat-a","name"]', type: 'set', value: 'Plugin edit' }], [],
+            ]])
             expect(harness.releasedLeases.every(release => release.mock.calls.length === 1)).toBe(true)
         },
     )
@@ -759,6 +773,13 @@ describe('plugin database access', () => {
             note: 'durable selected',
             localLore: [],
             message: [{ role: 'char', data: 'durable output' }],
+        }, {
+            id: 'active-chat-d',
+            name: 'D',
+            note: 'durable open',
+            fmIndex: -1,
+            localLore: [],
+            message: [{ role: 'user', data: 'durable open message' }],
         })
         const dirtyResident: PluginCompleteCharacter['chats'][number] = {
             ...structuredClone(durable.chats[1]),
@@ -780,6 +801,8 @@ describe('plugin database access', () => {
                 createConversationSummaryStubFromChat('active', durable.chats[0], 0),
                 dirtyResident,
                 liveSelected,
+                // The chat that is open now, while the output belongs to the one before it.
+                createMetadataOnlySelectedConversation(durable.chats[3]),
             ],
         }
         harness.pinnedDatabases.push(makeFullObjectDatabase([durable]))
@@ -795,11 +818,12 @@ describe('plugin database access', () => {
         }
         const projected = await projector({ ...input, history: 'full' })
 
-        expect(harness.fullConversationReads).toEqual(['active-chat-a'])
+        expect(harness.fullConversationReads).toEqual(['active-chat-a', 'active-chat-d'])
         expect(projected.char.name).toBe('Live owner detail')
         expect(projected.char.chats[0].message).toEqual(durable.chats[0].message)
         expect(projected.char.chats[1]).toEqual(dirtyResident)
         expect(projected.char.chats[2]).toEqual(liveSelected)
+        expect(projected.char.chats[3]).toEqual(durable.chats[3])
         expect(projected.chat).toEqual(liveSelected)
         expect(projected.chat).not.toBe(liveSelected)
         expect(harness.releasedLeases).toHaveLength(1)
@@ -810,8 +834,8 @@ describe('plugin database access', () => {
 
         const current = await projector({ ...input, history: 'current' })
         const withoutMessages = ({ message: _message, ...metadata }: PluginCompleteCharacter['chats'][number]) => metadata
-        expect(harness.fullConversationReads).toEqual(['active-chat-a'])
-        expect(current.char.chats).toEqual([durable.chats[0], dirtyResident, liveSelected].map(withoutMessages))
+        expect(harness.fullConversationReads).toEqual(['active-chat-a', 'active-chat-d'])
+        expect(current.char.chats).toEqual([durable.chats[0], dirtyResident, liveSelected, durable.chats[3]].map(withoutMessages))
         expect(current.chat).toEqual(liveSelected)
         expect(current.char.name).toBe('Live owner detail')
     })
