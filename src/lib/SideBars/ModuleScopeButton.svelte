@@ -3,7 +3,7 @@
     import { language } from "src/lang";
     import { DBState, moduleScopeMenuOpen, selectedCharID } from "src/ts/stores.svelte";
     import { isConversationSummaryStub } from "src/ts/storage/conversationResidency";
-    import { moduleScopeState } from "src/ts/process/moduleSelection";
+    import { moduleScopeLookup } from "src/ts/process/moduleSelection";
 
     const appliedCount = $derived.by(() => {
         const character = DBState.db.characters[$selectedCharID];
@@ -14,7 +14,8 @@
             characterModules: character?.modules,
             chatModules: chat && !isConversationSummaryStub(chat) ? chat.modules : undefined,
         };
-        return DBState.db.modules.filter((rmodule) => moduleScopeState(rmodule, sources).applied).length;
+        const lookup = moduleScopeLookup(sources);
+        return DBState.db.modules.filter((rmodule) => lookup(rmodule).applied).length;
     });
 </script>
 

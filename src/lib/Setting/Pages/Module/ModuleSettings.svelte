@@ -4,13 +4,13 @@
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
     import Button from "src/lib/UI/GUI/Button.svelte";
     import ModuleMenu from "src/lib/Setting/Pages/Module/ModuleMenu.svelte";
-    import { exportModule, exportModuleLegacy, importModule, type RisuModule } from "src/ts/process/modules";
-    import { SquarePen, TrashIcon, Globe, Share2Icon, PlusIcon, HardDriveUpload, Waypoints, UserIcon, RefreshCwIcon, XIcon } from "@lucide/svelte";
+    import { exportModule, exportModuleLegacy, importModule } from "src/ts/process/modules";
+    import ModuleCatalog from "./catalog/ModuleCatalog.svelte";
+    import { applyModuleOrder, moduleGroups, moduleRows, moveModules, orderedRecords, type CatalogAction } from './catalog/moduleCatalog'
+    import { withModules } from 'src/ts/process/moduleSelection'
     import { onDestroy } from "svelte";
     import { v4 } from "uuid";
-    import { tooltip } from "src/ts/gui/tooltip";
-    import { alertConfirm, alertError, alertNormal, alertSelect } from "src/ts/alert";
-    import TextInput from "src/lib/UI/GUI/TextInput.svelte";
+    import { alertError, alertNormal, alertSelect } from "src/ts/alert";
     import { importMCPModule } from "src/ts/process/mcp/mcp";
     import { forgetLocalMCPApproval } from "src/ts/process/mcp/stdioApproval";
     import { convertModuleToCharacter } from "src/ts/interchangeability";
@@ -20,9 +20,11 @@
     import { assetAliasCleanupTarget } from "src/ts/storage/persistentDataRuntime.svelte";
     let mode = $state(0)
     let editModuleId = $state('')
-    const currentModule = $derived(DBState.db.modules.find(module => module.id === editModuleId))
-    let moduleSearch = $state('')
-    let charConversionMode = $state(false)
+    const editIndex = $derived(DBState.db.modules.findIndex(module => module.id === editModuleId))
+    const currentModule = $derived(DBState.db.modules[editIndex])
+    let collapsed = $state<string[]>([])
+    const folders = $derived(moduleGroups(DBState.db.moduleFolders))
+    const rows = $derived(moduleRows(DBState.db, DBState.db))
     // The first start of a local server can take minutes.
     let addingMCP = $state.raw<AbortController>()
     onDestroy(() => addingMCP?.abort())
@@ -31,189 +33,132 @@
         if (mode !== 0 && !currentModule) mode = 0
     })
 
-    function sortModules(modules:RisuModule[], search:string){
-        return modules.filter((v) => {
-            if(search === '') return true
-            return v.name.toLowerCase().includes(search.toLowerCase())
-        
-        }).sort((a, b) => {
-            let score = a.name.toLowerCase().localeCompare(b.name.toLowerCase())
-            return score
-        })
+    async function handle(action: CatalogAction) {
+        const db = DBState.db
+        const modules = db.modules
+        const module = 'id' in action ? modules.find(item => item.id === action.id) : undefined
+        const started = Date.now()
+        switch (action.type) {
+            case 'toggle':
+                if (module) db.enabledModules = withModules(db.enabledModules, [module.id], !db.enabledModules.includes(module.id))
+                return
+            case 'scope':
+                db.enabledModules = withModules(db.enabledModules, action.ids, action.on)
+                return
+            case 'move':
+                if (action.folderId && !folders.some(group => group.id === action.folderId)) return
+                moveModules(db, action.ids, action.folderId, action.before)
+                return
+            case 'groupOrder':
+                db.moduleFolders = orderedRecords(db.moduleFolders ?? [], action.ids)
+                return
+            case 'applyOrder':
+                applyModuleOrder(db, action.ids)
+                return
+            case 'saveGroup': {
+                const { group, ids } = action
+                if (group.id) {
+                    const old = db.moduleFolders?.find(item => item.id === group.id)
+                    if (!old) return
+                    db.moduleFolders = db.moduleFolders.map(item => item.id === group.id ? group : item)
+                    if (old.imgFile && old.imgFile !== group.imgFile) {
+                        scheduleDeletedOwnerAssetCleanup([old.imgFile], started, 'module-group-image', assetAliasCleanupTarget)
+                    }
+                } else {
+                    const id = v4()
+                    db.moduleFolders = [...(db.moduleFolders ?? []), { ...group, id }]
+                    if (ids.length) moveModules(db, ids, id)
+                }
+                return
+            }
+            case 'removeGroup': {
+                const old = db.moduleFolders?.find(group => group.id === action.id)
+                if (!old) return
+                db.moduleFolders = db.moduleFolders.filter(group => group.id !== action.id)
+                for (const item of modules) if (item.folderId === action.id) delete item.folderId
+                collapsed = collapsed.filter(id => id !== action.id)
+                if (old.imgFile) scheduleDeletedOwnerAssetCleanup([old.imgFile], started, 'module-group-delete', assetAliasCleanupTarget)
+                return
+            }
+            case 'create': {
+                const id = v4()
+                modules.push({ id, name: '', description: '', ...(action.folderId && { folderId: action.folderId }) })
+                editModuleId = id
+                mode = 1
+                return
+            }
+            case 'edit':
+                if (!module || module.mcp) return
+                editModuleId = module.id
+                mode = 2
+                return
+            case 'import':
+                await importModule()
+                return
+            case 'mcp':
+                if (addingMCP) return addingMCP.abort()
+                addingMCP = new AbortController()
+                try {
+                    await importMCPModule(addingMCP.signal)
+                } finally {
+                    addingMCP = undefined
+                }
+                return
+            case 'convert': {
+                if (!module || module.mcp) return
+                const char = convertModuleToCharacter(module)
+                await commitModuleCharacterConversion(char, {
+                    commit: commitDetachedCharacter,
+                    onSuccess: () => alertNormal(language.successfullyConverted),
+                    onError: alertError,
+                })
+                return
+            }
+            case 'update': {
+                if (!module || module.mcp) return
+                const { importAsContentUpdate } = await import('src/ts/contentUpdate/flow.svelte')
+                await importAsContentUpdate('module', module.id, () => importModule())
+                return
+            }
+            case 'export': {
+                if (!module || module.mcp) return
+                const format = await alertSelect([`CharX (${language.recommended})`, 'RisuM (Legacy)'])
+                if (format === '0') await exportModule(module)
+                else if (format === '1') await exportModuleLegacy(module)
+                return
+            }
+            case 'removeModule': {
+                if (!module) return
+                const keys = collectOwnedAssetKeys(module)
+                db.enabledModules = db.enabledModules.filter(id => id !== module.id)
+                db.modules = modules.filter(item => item.id !== module.id)
+                if (db.moduleDisplayOrder) db.moduleDisplayOrder = db.moduleDisplayOrder.filter(id => id !== module.id)
+                scheduleDeletedOwnerAssetCleanup(keys, started, 'module-delete', assetAliasCleanupTarget)
+                if (module.mcp?.url) {
+                    await forgetLocalMCPApproval(module.mcp.url, db.modules.flatMap(item => item.mcp?.url ? [item.mcp.url] : []))
+                }
+            }
+        }
     }
 
+    function send(action: CatalogAction) {
+        void handle(action).catch(alertError)
+    }
 </script>
 {#if mode === 0}
-    <h2 class="mb-2 text-2xl font-bold mt-2">{language.modules}</h2>
-
-    <TextInput className="mt-4" placeholder={language.search} bind:value={moduleSearch} />
-
-    <div class="contain w-full max-w-full mt-4 flex flex-col border-selected border-1 rounded-md flex-1 overflow-y-auto">
-        {#if DBState.db.modules.length === 0}
-            <div class="text-textcolor2 p-3">{language.noModules}</div>
-        {:else}
-            {#each sortModules(DBState.db.modules, moduleSearch) as rmodule, i (rmodule.id)}
-                {#if i !== 0}
-                    <div class="border-t-1 border-selected"></div>
-                {/if}
-
-                <div class="pl-3 pt-3 text-left flex items-center">
-                    {#if rmodule.mcp}
-                        <Waypoints size={18} class="mr-2" />
-                    {/if}
-                    <span class="text-lg">{rmodule.name}</span>
-                    <div class="grow flex justify-end">
-                        {#if charConversionMode}
-                            <button class="cursor-pointer text-violet-500 mr-2" onclick={async (e) => {
-                                e.stopPropagation()
-                                const module = DBState.db.modules.find((v) => v.id === rmodule.id)
-                                const char = convertModuleToCharacter(module)
-                                await commitModuleCharacterConversion(char, {
-                                    commit: commitDetachedCharacter,
-                                    onSuccess: () => alertNormal(language.successfullyConverted),
-                                    onError: alertError,
-                                })
-                            }}>
-                                <UserIcon size={18}/>
-                                
-                            </button>
-                        {:else}
-                            <button class={(DBState.db.enabledModules.includes(rmodule.id)) ?
-                                    "mr-2 cursor-pointer text-blue-500" :
-                                    rmodule.namespace && 
-                                    DBState.db.moduleIntergration?.split(',').map((s) => s.trim()).includes(rmodule.namespace) ?
-                                    "text-amber-500 hover:text-green-500 mr-2 cursor-pointer" :
-                                    "text-textcolor2 hover:text-green-500 mr-2 cursor-pointer"
-                                } use:tooltip={language.enableGlobal} onclick={async (e) => {
-                                e.stopPropagation()
-                                if(DBState.db.enabledModules.includes(rmodule.id)){
-                                    DBState.db.enabledModules.splice(DBState.db.enabledModules.indexOf(rmodule.id), 1)
-                                }
-                                else{
-                                    DBState.db.enabledModules.push(rmodule.id)
-                                }
-                                DBState.db.enabledModules = DBState.db.enabledModules
-                                charConversionMode = false
-                            }}>
-                                <Globe size={18}/>
-                            </button>
-                            {#if !rmodule.mcp}
-                                <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" use:tooltip={language.download} onclick={async (e) => {
-                                    e.stopPropagation()
-                                    const sel = parseInt(await alertSelect([`CharX (${language.recommended})`, `RisuM (Legacy)`]))
-                                    if(sel === 0){
-                                        exportModule(rmodule)
-                                    }
-                                    else{
-                                        exportModuleLegacy(rmodule)
-                                    }
-                                }}>
-                                    <Share2Icon size={18}/>
-                                </button>
-                                <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" use:tooltip={language.risuNest.contentUpdate.updateAction} aria-label={language.risuNest.contentUpdate.updateAction} onclick={async (e) => {
-                                    e.stopPropagation()
-                                    const { importAsContentUpdate } = await import('src/ts/contentUpdate/flow.svelte')
-                                    await importAsContentUpdate('module', rmodule.id, () => importModule())
-                                }}>
-                                    <RefreshCwIcon size={18}/>
-                                </button>
-                                <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" use:tooltip={language.edit} onclick={async (e) => {
-                                    e.stopPropagation()
-                                    editModuleId = rmodule.id
-                                    mode = 2
-                                }}>
-                                    <SquarePen size={18}/>
-                                </button>
-                            {:else}
-                                <button class="text-textcolor2 mr-2 cursor-not-allowed">
-                                    <Share2Icon size={18}/>
-                                </button>
-                                <button class="text-textcolor2 mr-2 cursor-not-allowed">
-                                    <SquarePen size={18}/>
-                                </button>
-                            {/if}
-                            <button class="text-textcolor2 hover:text-green-500 mr-2 cursor-pointer" use:tooltip={language.remove} onclick={async (e) => {
-                                e.stopPropagation()
-                                const d = await alertConfirm(`${language.removeConfirm}` + rmodule.name)
-                                if(d){
-                                    const index = DBState.db.modules.findIndex((v) => v.id === rmodule.id)
-                                    if (index < 0) return
-                                    const startedAtMs = Date.now()
-                                    const assetKeys = collectOwnedAssetKeys(DBState.db.modules[index])
-                                    if(DBState.db.enabledModules.includes(rmodule.id)){
-                                        DBState.db.enabledModules.splice(DBState.db.enabledModules.indexOf(rmodule.id), 1)
-                                        DBState.db.enabledModules = DBState.db.enabledModules
-                                    }
-                                    const [removed] = DBState.db.modules.splice(index, 1)
-                                    DBState.db.modules = DBState.db.modules
-                                    scheduleDeletedOwnerAssetCleanup(assetKeys, startedAtMs, 'module-delete', assetAliasCleanupTarget)
-                                    if(removed.mcp?.url){
-                                        forgetLocalMCPApproval(removed.mcp.url, DBState.db.modules.flatMap((module) => module.mcp?.url ? [module.mcp.url] : []))
-                                            .catch((error) => console.error('Failed to remove the local MCP approval:', error))
-                                    }
-                                }
-                            }}>
-                                <TrashIcon size={18}/>
-                            </button>
-                        {/if}
-
-                    </div>
-                </div>
-                <div class="mt-1 mb-3 pl-3">
-                    <span class="text-sm text-textcolor2">{rmodule.description || 'No description provided'}</span>
-                </div>
-            {/each}
-        {/if}
-    </div>
-
-    <div class="flex mr-2 mt-4">
-        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={async () => {
-            const tempModule = {
-                name: '',
-                description: '',
-                id: v4(),
-            }
-            DBState.db.modules.push(tempModule)
-            editModuleId = tempModule.id
-            mode = 1
-        }}>
-            <PlusIcon />
-        </button>
-        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={async () => {
-            charConversionMode = !charConversionMode
-        }}>
-            <UserIcon />
-        </button>
-        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" aria-label={addingMCP ? language.cancel : undefined} onclick={async () => {
-            if(addingMCP) return addingMCP.abort()
-            addingMCP = new AbortController()
-            try {
-                await importMCPModule(addingMCP.signal)
-            } finally {
-                addingMCP = undefined
-            }
-        }}>
-            {#if addingMCP}
-                <XIcon />
-            {:else}
-                <Waypoints />
-            {/if}
-        </button>
-        <button class="text-textcolor2 hover:text-blue-500 mr-2 cursor-pointer" onclick={async () => {
-            importModule()
-        }}>
-            <HardDriveUpload  />
-        </button>
+    <div class="min-h-0 flex-1 w-full overflow-hidden" style="height: min(80dvh, 64rem)">
+        <ModuleCatalog view="manage" {rows} {folders} bind:collapsed {send}
+            applyOrder={DBState.db.modules.map(module => module.id)} addingMCP={!!addingMCP}/>
     </div>
 {:else if mode === 1 && currentModule}
     <h2 class="mb-2 text-2xl font-bold mt-2">{language.createModule}</h2>
-    <ModuleMenu {currentModule}/>
+    <ModuleMenu bind:currentModule={DBState.db.modules[editIndex]}/>
     <Button className="mt-6" onclick={() => {
         mode = 0
     }}>{language.createModule}</Button>
 {:else if mode === 2 && currentModule}
     <h2 class="mb-2 text-2xl font-bold mt-2">{language.editModule}</h2>
-    <ModuleMenu {currentModule}/>
+    <ModuleMenu bind:currentModule={DBState.db.modules[editIndex]}/>
     {#if currentModule.name !== ''}
         <Button className="mt-6" onclick={() => {
             mode = 0

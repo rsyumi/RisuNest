@@ -1,10 +1,14 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createRawSnippet, tick, type ComponentProps } from 'svelte'
+import { tick, type ComponentProps } from 'svelte'
 import { createClassComponent } from 'svelte/legacy'
 
 import SidebarAvatar from './SidebarAvatar.svelte'
+import { resolveFolderAppearance } from 'src/ts/gui/folderAppearance'
+const image = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>())
+vi.mock('src/ts/characters', () => ({ getCharImage: image }))
+const folder = resolveFolderAppearance({ name: 'F', color: 'blue', imgFile: 'assets/folder.png' })
 import { generationDiagnostics } from 'src/ts/generationDiagnostics'
 import { RepresentativeImageList, readRepresentativeImagePriority } from 'src/ts/ui/representativeImagePriority'
 
@@ -48,8 +52,7 @@ class TestIntersectionObserver {
 
 type AvatarComponent = ReturnType<typeof createClassComponent>
 type AvatarProps = ComponentProps<typeof SidebarAvatar>
-type RenderAvatarProps = Pick<AvatarProps, 'src'> &
-    Partial<Omit<AvatarProps, 'src'>>
+type RenderAvatarProps = Partial<AvatarProps>
 const mounted: AvatarComponent[] = []
 
 function deferred<T>() {
@@ -80,6 +83,7 @@ function renderAvatar(props: RenderAvatarProps) {
 
 afterEach(() => {
     while (mounted.length > 0) mounted.pop()?.$destroy()
+    image.mockReset()
     TestIntersectionObserver.instances = []
     vi.unstubAllGlobals()
     document.body.replaceChildren()
@@ -145,21 +149,6 @@ describe('SidebarAvatar lazy sources', () => {
 
         expect(target.querySelector('img')).toBeNull()
         expect(target.querySelector('.sidebar-avatar')).not.toBeNull()
-    })
-
-    it('renders the slot placeholder when an existing background promise rejects', async () => {
-        const background = deferred<string>()
-        const { target } = renderAvatar({
-            src: 'slot',
-            backgroundimg: background.promise,
-        })
-
-        background.reject(new Error('synthetic background failure'))
-        await tick()
-
-        const placeholder = target.querySelector<HTMLElement>('.sidebar-avatar')
-        expect(placeholder).not.toBeNull()
-        expect(placeholder?.style.backgroundImage).toBe('')
     })
 
     it('shares one observer across hidden avatars and evaluates only visible callbacks', async () => {
@@ -250,7 +239,7 @@ describe('SidebarAvatar lazy sources', () => {
     it('loads character and folder images again after the settings screen remounts the sidebar', async () => {
         vi.stubGlobal('IntersectionObserver', TestIntersectionObserver)
         const characterSource = vi.fn(() => Promise.resolve('/character.png'))
-        const folderSource = vi.fn(() => Promise.resolve('/folder.png'))
+        image.mockResolvedValue('/folder.png')
         const firstCharacter = renderAvatar({ src: characterSource })
         const hiddenCharacter = renderAvatar({ src: () => '/hidden.png' })
         await tick()
@@ -270,28 +259,21 @@ describe('SidebarAvatar lazy sources', () => {
         expect(firstObserver.observed.size).toBe(0)
 
         const remountedCharacter = renderAvatar({ src: characterSource })
-        const remountedFolder = renderAvatar({
-            src: 'slot',
-            backgroundimg: folderSource,
-        })
+        const remountedFolder = renderAvatar({ folder, imageReference: 'assets/folder.png' })
         await tick()
         const nextObserver = TestIntersectionObserver.instances.at(-1)!
         expect(nextObserver).not.toBe(firstObserver)
         nextObserver.setVisible(
             remountedCharacter.target.querySelector('.avatar')!,
-            remountedFolder.target.querySelector('.avatar')!,
+            remountedFolder.target.querySelector('.sidebar-avatar')!,
         )
         await tick()
 
         expect(characterSource).toHaveBeenCalledTimes(2)
-        expect(folderSource).toHaveBeenCalledTimes(1)
+        await vi.waitFor(() => expect(remountedFolder.target.querySelector('img')?.getAttribute('src')).toBe('/folder.png'))
         expect(
             remountedCharacter.target.querySelector('img')?.getAttribute('src'),
         ).toBe('/character.png')
-        expect(
-            remountedFolder.target.querySelector<HTMLElement>('.sidebar-avatar')
-                ?.style.backgroundImage,
-        ).toContain('/folder.png')
     })
 
     it('loads immediately without IntersectionObserver and keeps fallback content on rejection', async () => {
@@ -299,27 +281,18 @@ describe('SidebarAvatar lazy sources', () => {
         const normalSource = vi.fn(() =>
             Promise.reject(new Error('synthetic image failure')),
         )
-        const backgroundSource = vi.fn(() =>
-            Promise.reject(new Error('synthetic background failure')),
-        )
+        image.mockRejectedValue(new Error('synthetic background failure'))
         const normal = renderAvatar({ src: normalSource })
-        const folder = renderAvatar({
-            src: 'slot',
-            backgroundimg: backgroundSource,
-            children: createRawSnippet(() => ({
-                render: () => '<span data-folder-fallback>folder</span>',
-            })),
-        })
+        const fallback = renderAvatar({ folder, imageReference: 'assets/folder.png' })
         await tick()
         await Promise.resolve()
         await tick()
 
         expect(normalSource).toHaveBeenCalledTimes(1)
-        expect(backgroundSource).toHaveBeenCalledTimes(1)
+        expect(image).toHaveBeenCalledWith('assets/folder.png', 'plain')
         expect(normal.target.querySelector('img')).toBeNull()
         expect(normal.target.querySelector('.sidebar-avatar')).not.toBeNull()
-        expect(
-            folder.target.querySelector('[data-folder-fallback]')?.textContent,
-        ).toBe('folder')
+        expect(fallback.target.querySelector('img')).toBeNull()
+        expect(fallback.target.textContent?.trim()).toBe('F')
     })
 })

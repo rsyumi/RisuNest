@@ -302,6 +302,40 @@ describe('LWW renderer save path', () => {
         expect(restored.customCSS).toBe(concurrentSelection ? '.c{}' : '.a{}')
     })
 
+    it('persists module groups and membership and receives their independent display order', async () => {
+        const { database, store, runtime, receive, commit } = await identityRuntimeHarness()
+        database.moduleFolders = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two', icon: 'rabbit' }]
+        database.modules = [
+            { id: 'a', name: 'A', description: '', folderId: 'one' },
+            { id: 'b', name: 'B', description: '', folderId: 'one' },
+        ]
+        await runtime.flushPendingDataLocally('module-groups')
+        const saved = (await store.readRoot()).value
+        expect(saved.moduleFolders).toEqual(database.moduleFolders)
+        expect(saved.modules).toEqual(database.modules)
+        commit.mockClear()
+        database.moduleDisplayOrder = ['b', 'a']
+        await runtime.flushPendingDataLocally('module-reorder')
+        expect(commit.mock.calls.flatMap(([change]) => change.rootMutations ?? [])).toEqual([
+            { key: 'moduleDisplayOrder', type: 'set', value: ['b', 'a'] },
+        ])
+        expect(commit.mock.calls.flatMap(([change]) => change.unitMutations ?? [])).toEqual([])
+        expect((await store.readRoot()).value.moduleDisplayOrder).toEqual(['b', 'a'])
+        const reversed = [...database.moduleFolders].reverse()
+        const moved = { ...database.modules[1], folderId: 'two' }
+        await receive([
+            { key: JSON.stringify(['root', 'moduleFolders']), type: 'set', value: reversed },
+            { key: JSON.stringify(['root', 'moduleDisplayOrder']), type: 'set', value: ['a', 'b'] },
+            { key: JSON.stringify(['record', 'modules', 'b']), type: 'set', value: moved },
+        ])
+        expect(database.moduleFolders).toEqual(reversed)
+        expect(database.moduleDisplayOrder).toEqual(['a', 'b'])
+        expect(database.modules).toEqual([saved.modules[0], moved])
+        const revision = runtime.revision
+        await runtime.flushPendingDataLocally('received-module-groups')
+        expect(runtime.revision).toBe(revision)
+    })
+
     it('commits appearance preset edits per field with UUID selection, preserves concurrent edits across reorder, and notifies active display updates', async () => {
         const afterRemoteRootChange = vi.fn()
         const { database, store, commit, runtime, receive } = await identityRuntimeHarness({ afterRemoteRootChange })

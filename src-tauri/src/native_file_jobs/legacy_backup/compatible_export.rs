@@ -1095,6 +1095,9 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
                 .unwrap();
             let mut root = json!({"account":{"token":"synthetic-token"},"characterOrder":[{"name":"Empty","data":[],"id":"empty-folder"},{"name":"Folder","data":["synthetic","second"],"id":"folder","color":"red","img":"assets/nested/icon.webp"},"second"],"plugins":[],"modules":[],"personas":[{"id":"persona-first","name":"First persona"},{"id":"persona-selected","name":"Stale persona"}],"selectedPersona":1,"username":"Current persona","mainPrompt":"Current preset prompt","loadouts":[],"disableToggleBinding":true,"defaultToggleValues":{"test":"1"},"authorNotePresets":[{"id":"note-preset","name":"Shared","text":"Shared note"}],"risunestInlayMode":"unsupported","streamingThoughtMode":"unsupported","unknownRoot":true});
             root["hypaModel"] = json!("voyageContext4");
+            root["moduleFolders"] = json!([{"id":"group-one","name":"Synthetic group","icon":"star"},{"id":"empty","name":"Empty"}]);
+            root["modules"] = json!([{"id":"module-one","name":"Synthetic module","description":"Example","folderId":"group-one"}]);
+            root["moduleDisplayOrder"] = json!(["module-one"]);
             root["pluginCustomStorage"] = json!({"10":null,"2":true,"01":"leading zero","z":{"exact":"assets/nested/icon.webp","opaque":"prefix assets/nested/icon.webp suffix","large":"큰".repeat(65536)},"4294967295":9007199254740991u64});
             store.replace_put_upstream_root(&staging, &root).unwrap();
             store
@@ -1296,6 +1299,17 @@ dataset 62484 5a030a52a6ba412ff9d06630733170d0c512f45e4111f9803cafabe7da115e97";
             assert_eq!(message["data"], "현재 한국어 {{inlay::synthetic}}");
             assert!(message.get("responseVariants").is_none());
             assert!(message.get("unknownMessage").is_none());
+            if target == CompatibilityTarget::PocketRisu {
+                assert_eq!(
+                    db["moduleFolders"],
+                    json!([{"id":"group-one","name":"Synthetic group"},{"id":"empty","name":"Empty"}])
+                );
+                assert_eq!(db["modules"][0]["folderId"], "group-one");
+            } else {
+                assert!(db.get("moduleFolders").is_none());
+                assert!(db["modules"][0].get("folderId").is_none());
+            }
+            assert!(db.get("moduleDisplayOrder").is_none());
             if target == CompatibilityTarget::PocketRisu {
                 assert_eq!(db["characters"].as_array().unwrap().len(), 2);
                 assert_eq!(db["characterOrder"][1]["data"], json!(["synthetic", "second"]));

@@ -16,6 +16,8 @@ const LISTED_SINCE_FIRST_RELEASE: &[(&str, &str)] = &[
     ("root", "inlayPreserveMetadata"),
     ("root", "loadoutApplyOptions"),
     ("root", "messageActions"),
+    ("root", "moduleDisplayOrder"),
+    ("root", "moduleFolders"),
     ("root", "nanogptInputMode"),
     ("root", "openrouterInputMode"),
     ("root", "radiusScale"),

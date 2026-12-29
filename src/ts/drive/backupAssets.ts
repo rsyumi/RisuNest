@@ -286,6 +286,9 @@ export function createPinnedBackupReferenceAccumulator(
                     kind: 'background', owner: preset?.name,
                 }, backgroundLabels)
             }
+            for (const group of root.moduleFolders ?? []) {
+                addAsset(partialFolderAssets, group?.imgFile, { kind: 'folderImageFile', owner: group?.name }, folderLabels)
+            }
             for (const item of root.characterOrder ?? []) {
                 if (typeof item === 'string') continue
                 addAsset(partialFolderAssets, item.img, { kind: 'folderImage', owner: item.name }, folderLabels)
@@ -387,7 +390,7 @@ export async function scanPinnedBackupRecords(
         accumulator.visitRoot(root.value)
         skipSavingAssetsOnWebSync = !!root.value.skipSavingAssetsOnWebSync
     } else {
-        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'appearancePresets', 'characterOrder'] })
+        const root = await readRootSelection(reader, { fields: ['userIcon', 'personas', 'customBackground', 'appearancePresets', 'characterOrder', 'moduleFolders'] })
         accumulator.visitRoot(root.fields)
     }
 

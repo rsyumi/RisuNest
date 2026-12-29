@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RisuModule } from './modules'
-import { moduleScopeState, selectConversationModules, withModule, type ModuleScopeSources } from './moduleSelection'
+import { moduleScopeLookup, selectConversationModules, withModules, type ModuleScopeSources } from './moduleSelection'
 
 const module = (id: string, namespace?: string) => ({ id, name: id, description: '', namespace }) as RisuModule
 
@@ -20,7 +20,8 @@ describe('module scope state', () => {
             null,
         ).map((item) => item.id)
 
-        const states = Object.fromEntries(modules.map((item) => [item.id, moduleScopeState(item, sources)]))
+        const scope = moduleScopeLookup(sources)
+        const states = Object.fromEntries(modules.map((item) => [item.id, scope(item)]))
         expect(modules.filter((item) => states[item.id].applied).map((item) => item.id)).toEqual(selected)
         expect(states.global).toMatchObject({ global: true, character: false, chat: false, integrated: false })
         expect(states.character).toMatchObject({ global: false, character: true, chat: false })
@@ -32,18 +33,18 @@ describe('module scope state', () => {
     })
 
     it('treats missing lists as empty', () => {
-        expect(moduleScopeState(module('a'), {})).toEqual({ global: false, character: false, chat: false, integrated: false, applied: false })
+        expect(moduleScopeLookup({})(module('a'))).toEqual({ global: false, character: false, chat: false, integrated: false, applied: false })
     })
 })
 
-describe('withModule', () => {
+describe('withModules', () => {
     it('adds a module once and removes every occurrence without changing the input', () => {
         const stored = ['a', 'b', 'a']
-        expect(withModule(undefined, 'a', true)).toEqual(['a'])
-        expect(withModule(stored, 'c', true)).toEqual(['a', 'b', 'a', 'c'])
-        expect(withModule(stored, 'b', true)).toEqual(['a', 'b', 'a'])
-        expect(withModule(stored, 'a', false)).toEqual(['b'])
-        expect(withModule(undefined, 'a', false)).toEqual([])
+        expect(withModules(undefined, ['a'], true)).toEqual(['a'])
+        expect(withModules(stored, ['c', 'b', 'd', 'c'], true)).toEqual(['a', 'b', 'a', 'c', 'd'])
+        expect(withModules(stored, ['b'], true)).toEqual(['a', 'b', 'a'])
+        expect(withModules(stored, ['a'], false)).toEqual(['b'])
+        expect(withModules(undefined, ['a'], false)).toEqual([])
         expect(stored).toEqual(['a', 'b', 'a'])
     })
 })

@@ -68,8 +68,8 @@ function recordEditsOfNextBoot() {
         const actual = await importOriginal<typeof import('src/ts/moduleScopes')>()
         return {
             ...actual,
-            setModuleScope: (...args: Parameters<typeof actual.setModuleScope>) =>
-                recordEdit('module-scope', actual.setModuleScope(...args)),
+            setModuleScopes: (...args: Parameters<typeof actual.setModuleScopes>) =>
+                recordEdit('module-scope', actual.setModuleScopes(...args)),
         } satisfies typeof actual
     })
 }
@@ -507,9 +507,10 @@ it.each([
     expect(current.runtime.getSelectedConversationMode()).toBe(mode)
 
     // The module menu opened from the chat list stores each scope without a complete conversation.
+    db.moduleFolders = [{ id: 'tools', name: 'Tools' }]
     db.modules = [
-        { id: 'synthetic-module-a', name: 'Synthetic module A', description: '' },
-        { id: 'synthetic-module-b', name: 'Synthetic module B', description: '' },
+        { id: 'synthetic-module-a', name: 'Synthetic module A', description: '', folderId: 'tools' },
+        { id: 'synthetic-module-b', name: 'Synthetic module B', description: '', folderId: 'tools' },
     ]
     expect(selectedChat().modules).toBeUndefined()
     const fullReadsBeforeModules = [...current.fullReads]
@@ -537,6 +538,20 @@ it.each([
     await finishedEdit('module-scope')
     expect((await savedChat())?.modules).toEqual(['synthetic-module-a', 'synthetic-module-b'])
     // Opening the menu and every scope read no messages.
+    const batch = target.querySelector<HTMLButtonElement>(`button[aria-label="Tools ${language.risuNest.moduleCatalog.batch}"]`)!
+    batch.click()
+    await current.svelte.tick()
+    const group = target.querySelector(`[aria-label="Tools ${language.risuNest.moduleScope.chat}"]`)!
+    const buttonNamed = (root: ParentNode, text: string) => [...root.querySelectorAll('button')].find(button => button.textContent.trim() === text)!
+    const disable = buttonNamed(group, language.risuNest.moduleCatalog.disable)
+    expect(disable.disabled).toBe(false)
+    disable.click()
+    await finishedEdit('module-scope')
+    await current.svelte.tick()
+    expect((await savedChat())?.modules).toEqual([])
+    buttonNamed(target, language.risuNest.moduleCatalog.undo).click()
+    await finishedEdit('module-scope')
+    expect((await savedChat())?.modules).toEqual(['synthetic-module-a', 'synthetic-module-b'])
     expect(current.fullReads).toEqual(fullReadsBeforeModules)
     ;(await scopeButton('synthetic-module-a', 'character')).click()
     await finishedEdit('module-scope')

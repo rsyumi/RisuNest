@@ -49,6 +49,7 @@ describe('coldstorageData', () => {
                     icon: 'assets/embedded-icon.png',
                 },
             }],
+            moduleFolders: [{ id: 'group', name: 'Group', imgFile: 'assets/group.png' }],
             characterOrder: [{
                 name: 'Folder',
                 imgFile: 'assets/folder.png',
@@ -69,6 +70,7 @@ describe('coldstorageData', () => {
             'assets/persona.png',
             'assets/embedded.png',
             'assets/embedded-icon.png',
+            'assets/group.png',
             'assets/folder.png',
         ])
         expect(listDatabaseRootResources(replaced)).toEqual([
@@ -80,6 +82,7 @@ describe('coldstorageData', () => {
             'remote/assets/persona.png',
             'remote/assets/embedded.png',
             'remote/assets/embedded-icon.png',
+            'remote/assets/group.png',
             'remote/assets/folder.png',
         ])
         expect(listDatabaseRootResources(root)[0]).toBe('assets/background.png')

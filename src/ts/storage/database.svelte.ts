@@ -1103,6 +1103,9 @@ export interface Database{
     removePunctuationHypa?:boolean
     memoryLimitThickness?:number
     modules: RisuModule[]
+    moduleFolders?: ModuleFolder[]
+    /** Display order only. The modules array determines execution order. */
+    moduleDisplayOrder?: string[]
     enabledModules: string[]
     sideMenuRerollButton?:boolean
     requestInfoInsideChat?:boolean
@@ -1737,6 +1740,8 @@ interface hordeConfig{
     model:string
     softPrompt:string
 }
+
+export type ModuleFolder = { id: string, name: string } & Partial<Omit<folder, 'id' | 'name' | 'data'>>
 
 export interface folder{
     name:string

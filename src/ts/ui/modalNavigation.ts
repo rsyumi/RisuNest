@@ -1,6 +1,7 @@
 import { isAppLockInputBlocked, isExitSurfaceActive } from '../appLock/input'
 import { pluginIdleScreen, recordUserInput } from '../plugins/pluginReloadActivity'
 import { get } from 'svelte/store'
+import type { alertData } from '../alert'
 import { alertStore } from '../stores.svelte'
 import { isCompositionKey } from '../hotkeyModifier'
 
@@ -50,6 +51,8 @@ function consumeBackAboveLayer(): boolean {
 type NavigationOptions = {
     close(): void
     enabled?: boolean
+    /** Set when this layer is the alert itself, so Tab stays inside it. */
+    alertType?: alertData['type']
     /** Leaves Escape to focused content, such as a code editor that closes its own widgets first. */
     leaveEscape?(event: KeyboardEvent): boolean
 }
@@ -97,7 +100,9 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
             if (!cancelVisibleAlert()) options.close()
             else if (lastFocused?.isConnected) lastFocused.focus()
         }
-        if (trapFocus && event.key === 'Tab' && ['none', 'toast', 'wait'].includes(get(alertStore).type)) {
+        if (trapFocus && event.key === 'Tab') {
+            const alert = get(alertStore).type
+            if (alert !== options.alertType && !['none', 'toast', 'wait'].includes(alert)) return
             const items = [...node.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [contenteditable]:not([contenteditable="false"]), [tabindex="0"]')].filter(item => item.getClientRects().length > 0)
             const first = items[0], last = items.at(-1)
             if (first && last && ((!node.contains(document.activeElement)) || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last))) {

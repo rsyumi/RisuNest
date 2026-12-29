@@ -360,6 +360,7 @@ describe('legacy module export', () => {
             id: 'source-module-id',
             name: 'Byte exact module',
             description: 'Legacy asset roundtrip',
+            folderId: 'private-group',
             updateBase: 'asset://base',
             updateLineage: 'author-module',
             assets: [
@@ -372,6 +373,8 @@ describe('legacy module export', () => {
         const file = Buffer.from(exported)
         const main = JSON.parse(new TextDecoder().decode(await decodeRPack(file.subarray(6, 6 + file.readUInt32LE(2)))))
         expect(main.module).not.toHaveProperty('updateBase')
+        expect(main.module).not.toHaveProperty('folderId')
+        expect(module.folderId).toBe('private-group')
         expect(module.updateBase).toBe('asset://base')
         const imported = await readModule(file)
         expect(imported.updateLineage).toBe('author-module')

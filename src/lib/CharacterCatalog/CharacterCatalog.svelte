@@ -53,7 +53,8 @@
         trashCatalogCharacters,
     } from 'src/ts/gui/characterCatalogActions.svelte'
     import { createCatalogDrag, itemOf, type CatalogDragItem } from 'src/ts/gui/catalogDrag.svelte'
-    import { applyFolderDraft, folderFrameImage, resolveFolderAppearance } from 'src/ts/gui/folderAppearance'
+    import { applyFolderDraft, resolveFolderAppearance } from 'src/ts/gui/folderAppearance'
+    import { folderFrameImage } from '../UI/folders/folderLook'
     import { findFolder, folderManager } from 'src/ts/gui/folderManager.svelte'
     import { isPlaygroundCharacter } from 'src/ts/playgroundCharacter'
     import { archivedAt, archivedConversationCount, archiveIsAvailable, characterIsArchived, formatArchivedAt } from 'src/ts/storage/characterArchive'
@@ -80,10 +81,6 @@
     const pageSize = 48
     const gap = 8
     const minCell = { small: 76, medium: 112, large: 156 }
-    const framePresets: Record<string, string> = {
-        red: 'bg-red-700/20', yellow: 'bg-yellow-700/20', green: 'bg-green-700/20', blue: 'bg-blue-700/20',
-        indigo: 'bg-indigo-700/20', purple: 'bg-purple-700/20', pink: 'bg-pink-700/20',
-    }
     const archiveAvailable = archiveIsAvailable()
     const supportsAutomaticLoading = typeof IntersectionObserver !== 'undefined'
     const agoFormatter = $derived(new Intl.RelativeTimeFormat(currentLocale(), { style: 'short' }))
@@ -610,9 +607,8 @@
 {#snippet frame(entry: FrameEntry)}
     {@const shown = look(entry.folder)}
     <div
-        class="catalog-frame {layout === 'grid' ? framePresets[shown.appearance.preset] ?? 'bg-darkbg/20' : ''}"
+        class="catalog-frame"
         class:list={layout === 'list'}
-        style:background-color={layout === 'grid' && shown.appearance.stops ? 'transparent' : undefined}
         style:background-image={layout === 'grid' ? folderFrameImage(shown.appearance) : undefined}
         style:--own={`${(entry.column + 0.5) * 100 / columns}%`}
         data-catalog-frame={entry.folder.id}

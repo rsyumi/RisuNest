@@ -172,6 +172,8 @@ pub(super) const ROOT_FIELDS: &[&str] = &[
     "menuSideBar",
     "messageActions",
     "mistralKey",
+    "moduleDisplayOrder",
+    "moduleFolders",
     "moveInsteadOfCopyOnCMPConvert",
     "nanogptInputMode",
     "nanogptKey",

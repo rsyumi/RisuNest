@@ -73,7 +73,7 @@ function addResource(resources: string[], value: string | undefined) {
 }
 
 export function listDatabaseRootResources(
-    root: Partial<Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder' | 'appearancePresets'>>,
+    root: Partial<Pick<Database, 'customBackground' | 'userIcon' | 'modules' | 'personas' | 'characterOrder' | 'moduleFolders' | 'appearancePresets'>>,
 ): string[] {
     const resources: string[] = []
     addResource(resources, root.customBackground)
@@ -94,6 +94,7 @@ export function listDatabaseRootResources(
         }
         addResource(resources, persona.embeddedModule?.icon)
     }
+    for (const group of root.moduleFolders ?? []) addResource(resources, group?.imgFile)
     for (const item of root.characterOrder ?? []) {
         if (typeof item === 'object') {
             addResource(resources, item.imgFile)
@@ -149,6 +150,9 @@ export function replaceDatabaseRootResources<T extends Omit<Database, 'character
                 replacements,
             )
         }
+    }
+    for (const group of cloned.moduleFolders ?? []) {
+        if (group?.imgFile) group.imgFile = replaceData(group.imgFile, replacements)
     }
     for (const item of cloned.characterOrder ?? []) {
         if (typeof item === 'object') {

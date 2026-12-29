@@ -322,6 +322,7 @@ describe('RisuSave persistent store adapter', () => {
         database.customBackground = 'assets/background.png'
         database.userIcon = 'assets/user.png'
         database.modules = [{
+            id: 'first', name: 'Synthetic module', folderId: 'group',
             assets: [['module', 'assets/module.png', 'png']],
             icon: 'assets/module-icon.png',
         }]
@@ -332,6 +333,8 @@ describe('RisuSave persistent store adapter', () => {
                 icon: 'assets/embedded-icon.png',
             },
         }]
+        database.moduleFolders = [{ id: 'group', name: 'Group', imgFile: 'assets/group.png' }]
+        database.moduleDisplayOrder = ['first']
         database.characterOrder = [{ name: 'Folder', imgFile: 'assets/folder.png' }]
         Object.assign(database.characters[0], {
             image: 'assets/character.png',
@@ -348,6 +351,7 @@ describe('RisuSave persistent store adapter', () => {
             'assets/persona.png',
             'assets/embedded.png',
             'assets/embedded-icon.png',
+            'assets/group.png',
             'assets/folder.png',
             'assets/character.png',
             'assets/emotion.png',
@@ -384,9 +388,12 @@ describe('RisuSave persistent store adapter', () => {
         expect(projected.userIcon).toBe('remote/assets/user.png')
         expect(projected.modules[0].assets[0][1]).toBe('remote/assets/module.png')
         expect(projected.modules[0].icon).toBe('remote/assets/module-icon.png')
+        expect(projected.modules[0]).toMatchObject({ id: 'first', folderId: 'group' })
         expect(projected.personas[0].icon).toBe('remote/assets/persona.png')
         expect(projected.personas[0].embeddedModule.assets[0][1]).toBe('remote/assets/embedded.png')
         expect(projected.personas[0].embeddedModule.icon).toBe('remote/assets/embedded-icon.png')
+        expect(projected.moduleFolders[0]).toEqual({ id: 'group', name: 'Group', imgFile: 'remote/assets/group.png' })
+        expect(projected.moduleDisplayOrder).toEqual(['first'])
         expect(projected.characterOrder[0].imgFile).toBe('remote/assets/folder.png')
         expect(projected.characters[0].image).toBe('remote/assets/character.png')
         expect(projected.characters[0].emotionImages[0][1]).toBe('remote/assets/emotion.png')

@@ -63,9 +63,9 @@
   import { clearCharacterSelection } from "../workingSetNavigation";
   import { onDestroy, tick } from "svelte";
   import { RepresentativeImageList } from "src/ts/ui/representativeImagePriority";
-  import FolderIconFace from "./FolderIconFace.svelte";
   import { findFolder, folderManager, openFolderManager } from "src/ts/gui/folderManager.svelte";
-  import { applyFolderDraft, folderFillImage, folderFrameImage, resolveFolderAppearance, type FolderAppearance } from "src/ts/gui/folderAppearance";
+  import { applyFolderDraft, resolveFolderAppearance, type FolderAppearance } from "src/ts/gui/folderAppearance";
+  import { folderFrameImage } from "../UI/folders/folderLook";
   const imagePriority = new RepresentativeImageList(false);
   onDestroy(() => imagePriority.dispose());
   $effect(() => imagePriority.setOrder(charImages.flatMap(char => char.type === 'normal'
@@ -85,11 +85,11 @@
   }
 
   type sortTypeNormal = { type:'normal', id: string, img: string, index: number, name:string, slot: number }
-  type folderTile = { name:string, color:string, img?:string, appearance:FolderAppearance }
+  type folderTile = { name:string, img?:string, appearance:FolderAppearance }
   type sortType = sortTypeNormal | ({ type:'folder', folder: sortTypeNormal[], id: string, slot: number } & folderTile)
   function folderTile(folder:folder):folderTile {
     const appearance = resolveFolderAppearance(folder)
-    return { name: folder.name, color: appearance.preset, img: appearance.iconType === 'image' ? folder.imgFile : undefined, appearance }
+    return { name: folder.name, img: appearance.iconType === 'image' ? folder.imgFile : undefined, appearance }
   }
   // The folder being edited shows its unsaved draft. Only its own tile follows the draft, so the list is not rebuilt on every edit.
   const editedTile = $derived.by(() => {
@@ -506,8 +506,10 @@
         />
       {:else}
         {@const tile = editedTile?.id === char.id ? editedTile : char}
-        <div class={folderManager.folderId === char.id ? 'rounded-md outline-2 outline-offset-2 outline-borderc' : undefined}>
-          <SidebarAvatar {imagePriority} imageReference={tile.img} src="slot" size="56" rounded={IconRounded} bordered name={tile.name} color={tile.color} fill={folderFillImage(tile.appearance)} backgroundimg={() => tile.img ? getCharImage(tile.img, "plain") : ""}
+        <div class={folderManager.folderId === char.id ? 'outline-2 outline-offset-2 outline-borderc' : undefined}
+          style:border-radius={IconRounded ? '50%' : 'calc(10px * var(--risu-radius-scale,1))'}>
+          <SidebarAvatar {imagePriority} imageReference={tile.img} size="56" rounded={IconRounded} name={tile.name}
+            folder={tile.appearance} open={openFolders.includes(char.id)}
             oncontextmenu={(e) => {
               e.preventDefault()
               const rect = e.currentTarget.getBoundingClientRect()
@@ -517,9 +519,7 @@
             onClick={() => {
               drag.cancel()
               openFolders = openFolders.includes(char.id) ? openFolders.filter(id => id !== char.id) : [...openFolders, char.id]
-            }}>
-            <FolderIconFace appearance={tile.appearance} round={IconRounded} open={openFolders.includes(char.id)} />
-          </SidebarAvatar>
+            }}/>
         </div>
       {/if}
     </div>
@@ -550,16 +550,8 @@
             {#if entry.type === 'folder' && openFolders.includes(entry.id)}
               {@const tile = editedTile?.id === entry.id ? editedTile : entry}
               <div class="folder-grid p-1 mt-1 rounded-lg relative" style:--owner={`${(col + 0.5) * 100 / columns}%`}>
-                <div class="folder-frame absolute top-0 left-1 border border-selected w-full h-full rounded-lg pointer-events-none {
-                  tile.color === 'red' ? 'bg-red-700/20' :
-                  tile.color === 'yellow' ? 'bg-yellow-700/20' :
-                  tile.color === 'green' ? 'bg-green-700/20' :
-                  tile.color === 'blue' ? 'bg-blue-700/20' :
-                  tile.color === 'indigo' ? 'bg-indigo-700/20' :
-                  tile.color === 'purple' ? 'bg-purple-700/20' :
-                  tile.color === 'pink' ? 'bg-pink-700/20' :
-                  'bg-darkbg/20'
-                }" style:background-color={tile.appearance.stops ? 'transparent' : undefined} style:background-image={folderFrameImage(tile.appearance)}></div>
+                <div class="folder-frame absolute top-0 left-1 border border-selected w-full h-full rounded-lg pointer-events-none"
+                  style:background-image={folderFrameImage(tile.appearance)}></div>
                 {#if row.some(item => item.type === 'folder' && item.id !== entry.id && openFolders.includes(item.id))}
                   <div class="relative col-span-full truncate px-2 text-xs" title={tile.name}>{tile.name}</div>
                 {/if}

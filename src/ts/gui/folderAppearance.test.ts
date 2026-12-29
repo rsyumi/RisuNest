@@ -42,6 +42,11 @@ describe('colour helpers', () => {
 
     it('measures a chosen text colour against the preset as painted over the sidebar', () => {
         const preset = resolveFolderAppearance(stored({ textColor: '#000000' }))
+        const draft = folderDraftFrom(stored(), theme)
+        expect(draft.gradient).toEqual(['#2a64bf', '#29477a'])
+        expect(draft.solid).toBe(draft.gradient[0])
+        expect(chosenTextContrast(preset, theme)).toEqual(contrastRatio('#000000', draft.gradient[1]))
+        expect(chosenTextContrast({ ...preset, textColor: '#ffffff' }, theme)).toEqual(contrastRatio('#ffffff', draft.gradient[0]))
         expect(chosenTextContrast(preset, theme)).toBeLessThan(3)
         expect(chosenTextContrast({ ...preset, textColor: '#ffffff' }, theme)).toBeGreaterThan(3)
         expect(chosenTextContrast({ ...preset, textColor: null }, theme)).toBeNull()
