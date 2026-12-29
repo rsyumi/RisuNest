@@ -18,7 +18,6 @@ vi.mock('src/ts/characters', () => ({ getCharImage: async () => '' }))
 vi.mock('src/ts/storage/database.svelte', () => ({ saveImage: vi.fn() }))
 vi.mock('src/ts/ui/modalNavigation', () => ({ modalNavigation: () => ({ destroy() {} }) }))
 vi.mock('svelte-awesome-color-picker', () => ({ default: () => {} }))
-vi.mock('./SidebarAvatar.svelte', () => ({ default: () => {} }))
 
 const copy = language.risuNest.folderManager
 let instance: ReturnType<typeof mount> | undefined

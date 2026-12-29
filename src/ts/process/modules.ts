@@ -36,6 +36,7 @@ export interface RisuModule{
     cjs?: string
     trigger?: triggerscript[]
     id: string
+    folderId?: string
     lowLevelAccess?: boolean
     hideIcon?: boolean
     backgroundEmbedding?:string
@@ -149,6 +150,7 @@ export async function exportModuleLegacy(module:RisuModule, arg:{
     module = safeStructuredClone(module)
     // The update base is an asset key of this device; it means nothing in the file.
     delete module.updateBase
+    delete module.folderId
     module.assets ??= []
     module.assets = module.assets.map((asset) => {
         const retained = safeStructuredClone(asset)

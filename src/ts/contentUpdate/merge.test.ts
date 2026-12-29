@@ -65,10 +65,11 @@ describe('update candidates', () => {
     })
 
     it('records the file id of an imported module once and drops a carried base', () => {
-        const module = { id: 'file-id', name: 'M', description: '', updateBase: 'assets/old.json' } as RisuModule
+        const module = { id: 'file-id', folderId: 'foreign', name: 'M', description: '', updateBase: 'assets/old.json' } as RisuModule
         markModuleImport(module)
         expect(module.updateLineage).toBe('file-id')
         expect(module.updateBase).toBeUndefined()
+        expect(module.folderId).toBeUndefined()
         module.id = 'second-id'
         markModuleImport(module)
         expect(module.updateLineage).toBe('file-id')
@@ -265,12 +266,12 @@ describe('applyUpdate', () => {
     })
 
     it('keeps the installed module id and takes the new lineage', () => {
-        const mine = { id: 'installed', name: 'M', description: 'old', updateBase: 'assets/a.json', updateLineage: 'one' } as RisuModule
+        const mine = { id: 'installed', folderId: 'scripts', name: 'M', description: 'old', updateBase: 'assets/a.json', updateLineage: 'one' } as RisuModule
         const theirs = { id: 'incoming', name: 'M', description: 'new', updateBase: 'assets/b.json', updateLineage: 'two' } as RisuModule
         const plan = planUpdate(MODULE_UPDATE, mine, theirs, null)
         expect(plan.items.map((item) => item.field)).toEqual(['description'])
         const merged = applyUpdate(MODULE_UPDATE, mine, theirs, plan, { description: 'theirs' })
-        expect(merged).toEqual({ id: 'installed', name: 'M', description: 'new', updateBase: 'assets/a.json', updateLineage: 'two' })
+        expect(merged).toEqual({ id: 'installed', folderId: 'scripts', name: 'M', description: 'new', updateBase: 'assets/a.json', updateLineage: 'two' })
     })
 })
 

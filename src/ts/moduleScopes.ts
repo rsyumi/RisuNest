@@ -9,7 +9,7 @@ import {
     saveChatBinding,
     updateChatBinding,
 } from './chatBindings.svelte'
-import { withModule, type ModuleScope } from './process/moduleSelection'
+import { withModules, type ModuleScope } from './process/moduleSelection'
 
 // Module scope edits from the module menu. A windowed chat cannot be saved after a direct write
 // to its metadata or character detail, so chat and character scopes go through the binding and
@@ -28,10 +28,11 @@ function reportFailure(error: unknown) {
     alertError(backgroundErrorMessage(error))
 }
 
-/** Turns one scope of a module on or off for the selected character and chat. Resolves whether the edit was made. */
-export function setModuleScope(scope: ModuleScope, moduleId: string, enabled: boolean): Promise<boolean> {
+/** Change one scope in one edit, even for a whole group. */
+export function setModuleScopes(scope: ModuleScope, ids: string[], enabled: boolean): Promise<boolean> {
+    const change = (list?: string[]) => withModules(list, ids, enabled)
     if (scope === 'global') {
-        DBState.db.enabledModules = withModule(DBState.db.enabledModules, moduleId, enabled)
+        DBState.db.enabledModules = change(DBState.db.enabledModules)
         return Promise.resolve(true)
     }
     if (scope === 'character') {
@@ -40,10 +41,10 @@ export function setModuleScope(scope: ModuleScope, moduleId: string, enabled: bo
         return serialize(async () => {
             try {
                 const saved = await mutateCharacterDetailFields(owner.chaId, 'toggle-character-module', ({ character }) => {
-                    character.modules = withModule(character.modules, moduleId, enabled)
+                    character.modules = change(character.modules)
                 })
                 // A character outside the persistent store keeps the in-memory write.
-                if (!saved) owner.modules = withModule(owner.modules, moduleId, enabled)
+                if (!saved) owner.modules = change(owner.modules)
                 return true
             } catch (error) {
                 reportFailure(error)
@@ -58,7 +59,7 @@ export function setModuleScope(scope: ModuleScope, moduleId: string, enabled: bo
             const conversation = target.conversation
             // Checked when the edit runs, since a generation can start while it waits behind earlier edits.
             if (conversationMutationBlockedByGeneration(conversation.id)) return false
-            await updateChatBinding(conversation, { modules: withModule(conversation.modules, moduleId, enabled) })
+            await updateChatBinding(conversation, { modules: change(conversation.modules) })
             await saveChatBinding()
             return true
         } catch (error) {

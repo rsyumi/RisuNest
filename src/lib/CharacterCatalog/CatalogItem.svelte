@@ -128,7 +128,7 @@
     oncontextmenu={contextmenu}
 >
     {#if layout === 'grid'}
-        <div class="catalog-pic">
+        <div class="catalog-pic" style:--folder-corner={Math.round(faceSize*10/56)+'px'}>
             {@render face(faceSize)}
             {#if kind === 'folder'}
                 {#if preview.length}
@@ -202,10 +202,11 @@
     .catalog-pic > :global(.catalog-face) {
         position: absolute;
         inset: 0;
-        border-radius: var(--radius-lg);
+        border-radius: inherit;
     }
     .catalog-folder .catalog-pic {
         background: none;
+        border-radius: calc(var(--folder-corner) * var(--risu-radius-scale, 1));
     }
     .catalog-open .catalog-pic {
         box-shadow: 0 0 0 2px var(--risu-theme-borderc);
@@ -421,6 +422,8 @@
     .catalog-lface > :global(*) {
         position: absolute;
         inset: 0;
+    }
+    .catalog-lface > :global(.catalog-av) {
         border-radius: var(--radius-lg);
     }
     .catalog-ltx {

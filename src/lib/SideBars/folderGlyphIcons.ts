@@ -14,6 +14,12 @@ import SwordIcon from '@lucide/svelte/icons/sword'
 import GhostIcon from '@lucide/svelte/icons/ghost'
 import CatIcon from '@lucide/svelte/icons/cat'
 import PawPrintIcon from '@lucide/svelte/icons/paw-print'
+import {
+    WandSparkles, Orbit, Telescope, CloudSun, Snowflake, TreePine, Flower2, Leaf,
+    Castle, Mountain, Compass, MapPin, Tent, Ship, Rocket, KeyRound,
+    Coffee, Cake, Cherry, Fish, Rabbit, Bird, Feather, Dice5,
+    Puzzle, Headphones, Camera, CodeXml, Languages, Bot, NotebookPen, MessageCircle,
+} from '@lucide/svelte'
 import type { FolderGlyph } from 'src/ts/gui/folderAppearance'
 
 export const folderGlyphIcons: Record<FolderGlyph, typeof FolderIcon> = {
@@ -33,4 +39,9 @@ export const folderGlyphIcons: Record<FolderGlyph, typeof FolderIcon> = {
     ghost: GhostIcon,
     cat: CatIcon,
     paw: PawPrintIcon,
+    wand: WandSparkles, orbit: Orbit, telescope: Telescope, weather: CloudSun, snow: Snowflake,
+    tree: TreePine, flower: Flower2, leaf: Leaf,
+    castle: Castle, mountain: Mountain, compass: Compass, pin: MapPin, tent: Tent, ship: Ship, rocket: Rocket, key: KeyRound,
+    coffee: Coffee, cake: Cake, cherry: Cherry, fish: Fish, rabbit: Rabbit, bird: Bird, feather: Feather, dice: Dice5,
+    puzzle: Puzzle, headphones: Headphones, camera: Camera, code: CodeXml, languages: Languages, bot: Bot, notes: NotebookPen, chat: MessageCircle,
 }

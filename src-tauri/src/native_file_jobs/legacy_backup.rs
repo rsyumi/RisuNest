@@ -673,7 +673,7 @@ fn missing_root_asset_references(
             missing += missing_asset_references(&Value::Object(Map::from_iter([(key.to_owned(), value)])), carried);
         }
     }
-    for key in ["personas", "modules", "characterOrder", "botPresets", "appearancePresets"] {
+    for key in ["personas", "modules", "moduleFolders", "characterOrder", "botPresets", "appearancePresets"] {
         root.visit(key, |_, member| {
             missing += missing_asset_references(&member, carried);
             Ok(())
@@ -1645,12 +1645,13 @@ mod tests {
             ("appearancePresets", json!([{"customBackground": "assets/gone-appearance-bg.png"}])),
             ("modules", json!([{"assets": [["module", "assets/gone-module.png", "png"]]}])),
             ("characterOrder", json!(["character", {"img": "assets/gone-folder.png"}])),
+            ("moduleFolders", json!([{"imgFile": "assets/gone-group.png"}])),
             ("botPresets", json!([{"image": "assets/gone-preset.png"}])),
             ("mainPrompt", json!("assets/gone-in-text.png")),
         ] {
             root.put(key, Some(&value)).unwrap();
         }
-        assert_eq!(missing_root_asset_references(&root, &carried).unwrap(), 6);
+        assert_eq!(missing_root_asset_references(&root, &carried).unwrap(), 7);
     }
 
     #[test]

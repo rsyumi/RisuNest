@@ -49,6 +49,16 @@ test('cleanup cannot close layers opened while a previous history traversal is p
     await expect.poll(async () => (await state(page)).hash).toBe('#before')
 })
 
+test('Tab and Shift+Tab wrap inside the module picker while it is the visible alert', async ({ page }) => {
+    await page.evaluate(() => window.modalHistory.open())
+    await page.evaluate(() => window.modalHistory.openPicker())
+    await expect(page.locator('#child-control')).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(page.locator('#choice')).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(page.locator('#child-control')).toBeFocused()
+})
+
 test('Back cancels an alert before closing its host and restores host focus', async ({ page }) => {
     await page.evaluate(() => window.modalHistory.open())
     await expect(page.locator('#parent-control')).toBeFocused()

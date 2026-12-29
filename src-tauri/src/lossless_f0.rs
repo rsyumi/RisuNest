@@ -633,6 +633,15 @@ fn scan_database_root(database: &Value, collector: &mut GraphCollector<'_>) -> R
         database.get("lastLoadedLoadoutName"),
         empty_object(),
     );
+    for (index, folder) in optional_array(database, "moduleFolders").iter().enumerate() {
+        collector.optional(
+            owner,
+            format!("$.moduleFolders[{index}].imgFile"),
+            "asset",
+            folder.get("imgFile"),
+            object(&[("field", json_string("imgFile"))]),
+        );
+    }
     for (index, item) in optional_array(database, "characterOrder")
         .iter()
         .enumerate()

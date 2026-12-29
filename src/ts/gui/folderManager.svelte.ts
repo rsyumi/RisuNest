@@ -14,11 +14,12 @@ export const folderManager = $state<{
     draft: FolderDraft | null
 }>({ folderId: null, anchor: null, draft: null })
 
-export function themeColors(): { bgcolor: string, darkbg: string } {
+export function themeColors() {
     const style = getComputedStyle(document.documentElement)
     return {
         bgcolor: style.getPropertyValue('--risu-theme-bgcolor').trim(),
         darkbg: style.getPropertyValue('--risu-theme-darkbg').trim(),
+        textcolor: style.getPropertyValue('--risu-theme-textcolor').trim(),
     }
 }
 

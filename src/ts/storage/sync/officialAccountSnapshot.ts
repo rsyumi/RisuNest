@@ -339,7 +339,7 @@ export async function collectPinnedReferences(reader: ScopedRevisionReader, sign
     assets: string[]
 }> {
     throwIfAborted(signal)
-    const root = (await readRootSelection(reader, { fields: ['customBackground', 'userIcon', 'characterOrder', 'account'] })).fields
+    const root = (await readRootSelection(reader, { fields: ['customBackground', 'userIcon', 'characterOrder', 'moduleFolders', 'account'] })).fields
     const assets = new Set<string>()
     addOfficialAssets(assets, listDatabaseRootResources({
         customBackground: root.customBackground,
@@ -351,7 +351,7 @@ export async function collectPinnedReferences(reader: ScopedRevisionReader, sign
             addOfficialAssets(assets, listDatabaseRootResources({ [field]: [member] }))
         }
     }
-    addOfficialAssets(assets, listDatabaseRootResources({ characterOrder: root.characterOrder }))
+    addOfficialAssets(assets, listDatabaseRootResources({ characterOrder: root.characterOrder, moduleFolders: root.moduleFolders }))
     const pluginStorage = await reader.queryPluginStorage()
     assertPinnedRevision(reader.revision, pluginStorage.revision, 'Plugin storage catalog')
     for (const summary of pluginStorage.items) {

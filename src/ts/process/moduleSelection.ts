@@ -68,21 +68,29 @@ export interface ModuleScopeState {
     applied: boolean
 }
 
-/** Which scopes list the module by ID, and whether `selectConversationModules` would pick it. */
-export function moduleScopeState(module: { id: string; namespace?: string }, sources: ModuleScopeSources): ModuleScopeState {
-    const integrated = namesModule(new Set(moduleIntegrationKeys(sources.moduleIntergration)), module)
-    const scoped = new Set([...(sources.enabledModules ?? []), ...(sources.characterModules ?? []), ...(sources.chatModules ?? [])])
-    return {
-        global: sources.enabledModules?.includes(module.id) ?? false,
-        character: sources.characterModules?.includes(module.id) ?? false,
-        chat: sources.chatModules?.includes(module.id) ?? false,
-        integrated,
-        applied: integrated || namesModule(scoped, module),
+/** Build the lookup once per list, even when every module is enabled. */
+export function moduleScopeLookup(sources: ModuleScopeSources) {
+    const global = new Set(sources.enabledModules)
+    const character = new Set(sources.characterModules)
+    const chat = new Set(sources.chatModules)
+    const integration = new Set(moduleIntegrationKeys(sources.moduleIntergration))
+    return (module: { id: string; namespace?: string }): ModuleScopeState => {
+        const integrated = namesModule(integration, module)
+        return {
+            global: global.has(module.id),
+            character: character.has(module.id),
+            chat: chat.has(module.id),
+            integrated,
+            applied: integrated || namesModule(global, module) || namesModule(character, module) || namesModule(chat, module),
+        }
     }
 }
 
-/** The list with `id` added once, or with every occurrence of it removed. */
-export function withModule(list: readonly string[] | undefined, id: string, enabled: boolean): string[] {
-    if (enabled) return list?.includes(id) ? [...list] : [...(list ?? []), id]
-    return (list ?? []).filter((value) => value !== id)
+/** Add each new ID once or remove every occurrence, preserving unrelated references. */
+export function withModules(list: readonly string[] | undefined, ids: string[], enabled: boolean): string[] {
+    const changed = new Set(ids)
+    if (!enabled) return (list ?? []).filter(id => !changed.has(id))
+    const next = [...(list ?? [])]
+    for (const id of next) changed.delete(id)
+    return next.concat([...changed])
 }

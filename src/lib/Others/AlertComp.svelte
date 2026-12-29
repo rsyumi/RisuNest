@@ -883,7 +883,7 @@
         }}
     >{$alertStore.msg}</div>
 {:else if $alertStore.type === 'selectModule'}
-    <ModuleChatMenu alertMode close={(d) => {
+    <ModuleChatMenu close={(d) => {
         alertStore.set({
             type: 'none',
             msg: d

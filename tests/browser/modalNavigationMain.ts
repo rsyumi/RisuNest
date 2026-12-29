@@ -11,7 +11,7 @@ let pops = 0
 window.addEventListener('popstate', () => { pops++ })
 history.replaceState({ page: 'before' }, '', '#before')
 history.pushState({ page: 'baseline' }, '', '#baseline')
-function createModal(name: 'parent' | 'child') {
+function createModal(name: 'parent' | 'child', alertType?: 'selectModule') {
     const node = document.createElement('section')
     node.id = name
     const button = document.createElement('button')
@@ -19,7 +19,7 @@ function createModal(name: 'parent' | 'child') {
     button.textContent = `${name} control`
     node.append(button)
     host.append(node)
-    const action = modalNavigation(node, { close() {
+    const action = modalNavigation(node, { alertType, close() {
         closed[name]++
         action.destroy()
         node.remove()
@@ -49,6 +49,14 @@ const modalHistory = {
         child = createModal('child')
     },
     pushForeign() { history.pushState(null, '', '#foreign') },
+    openPicker() {
+        alertStore.set({ type: 'selectModule', msg: '' })
+        child = createModal('child', 'selectModule')
+        const choice = document.createElement('button')
+        choice.id = 'choice'
+        choice.textContent = 'Example'
+        child.node.append(choice)
+    },
     showAlert() {
         alertStore.set({ type: 'normal', msg: 'Synthetic alert' })
         opener.focus()

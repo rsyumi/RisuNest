@@ -1460,12 +1460,11 @@ fn project_root_resources(root: &mut Map<String, Value>, replacements: &HashMap<
         }
     }
 
-    if let Some(Value::Array(character_order)) = root.get_mut("characterOrder") {
-        for item in character_order {
-            let Value::Object(item) = item else {
-                continue;
-            };
-            replace_mapped_string(item.get_mut("imgFile"), replacements);
+    for collection in ["characterOrder", "moduleFolders"] {
+        if let Some(Value::Array(folders)) = root.get_mut(collection) {
+            for item in folders {
+                replace_mapped_string(item.get_mut("imgFile"), replacements);
+            }
         }
     }
 }
@@ -2320,6 +2319,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
                     {"id": "persona-1",  "icon": null, "embeddedModule": null },
                     null
                 ],
+                "moduleFolders": [{"imgFile": "old", "id": "old"}],
                 "characterOrder": [
                     { "imgFile": "old", "unrelated": "old" },
                     { "imgFile": null },
@@ -2374,6 +2374,7 @@ record r1:root 154762 733e407c5b7e74945a1c99d6a244c015ec92d00179c0deed282dccdf6c
                     {"id": "persona-1",  "icon": null, "embeddedModule": null },
                     null
                 ],
+                "moduleFolders": [{"imgFile": "new", "id": "old"}],
                 "characterOrder": [
                     { "imgFile": "new", "unrelated": "old" },
                     { "imgFile": null },

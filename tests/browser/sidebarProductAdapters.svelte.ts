@@ -26,7 +26,7 @@ export const changeChar = (index: number) => { DBState.clicks++; selectedCharID.
 export const folderManager = $state({ folderId: null as string | null, anchor: null, draft: null })
 export const openFolderManager = () => { DBState.menus++ }
 
-export function getCharImage(path: string) {
+export async function getCharImage(path: string) {
     const id = Number(path.match(/bot-(\d+)/)?.[1])
     if (!id) return ''
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56"><rect width="56" height="56" fill="hsl(${id * 43 % 360},30%,38%)"/><text x="28" y="35" fill="white" text-anchor="middle" font-family="sans-serif" font-size="20">${id}</text></svg>`

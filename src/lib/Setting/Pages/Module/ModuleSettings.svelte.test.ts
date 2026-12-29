@@ -3,16 +3,25 @@ import { mount, tick, unmount } from 'svelte'
 import { languageEnglish } from 'src/lang/en'
 import { DBState } from 'src/ts/stores.svelte'
 import ModuleSettings from './ModuleSettings.svelte'
+import ModuleChatMenu from './ModuleChatMenu.svelte'
+import ModuleCatalog from './catalog/ModuleCatalog.svelte'
+import { moduleGroups, moduleRows, type CatalogAction } from './catalog/moduleCatalog'
 import { importRegex } from 'src/ts/process/scripts'
-import { alertConfirm } from 'src/ts/alert'
+const labels = languageEnglish.risuNest.moduleCatalog
 
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: { modules: [], enabledModules: [] } })
     return { DBState }
 })
-vi.mock('src/ts/process/modules', () => ({}))
+const downloads = vi.hoisted(() => ({
+    select: vi.fn<() => Promise<string>>(),
+    charx: vi.fn(),
+    risum: vi.fn(),
+}))
+vi.mock('src/ts/process/modules', () => ({ exportModule: downloads.charx, exportModuleLegacy: downloads.risum }))
 vi.mock('src/ts/gui/tooltip', () => ({ tooltip: () => {} }))
-vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true) }))
+vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(async () => true), alertError: vi.fn(), alertSelect: downloads.select }))
+vi.mock('src/ts/storage/database.svelte', () => ({ saveImage: vi.fn() }))
 const mcp = vi.hoisted(() => ({ importMCPModule: vi.fn() }))
 vi.mock('src/ts/process/mcp/mcp', () => mcp)
 vi.mock('src/ts/interchangeability', () => ({}))
@@ -48,12 +57,202 @@ beforeEach(() => {
 })
 afterEach(async () => {
     if (instance) await unmount(instance)
+    instance = undefined as never
     document.body.replaceChildren()
+})
+
+function byLabel(label: string) {
+    return [...document.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === label)!
+}
+
+function action(label: string) {
+    return [...document.querySelectorAll('button')].find(button => button.textContent.trim() === label)!
+}
+
+async function requestRemoval(name: string) {
+    byLabel(name + ' ' + labels.more).click()
+    await tick()
+    action(labels.remove).click()
+    await tick()
+}
+
+it('sends row commands for the chosen module and offers only supported actions on MCP connections', async () => {
+    const modules = [
+        { id: 'm', name: 'Example', description: '', folderId: 'group' },
+        { id: 'c', name: 'Connection', description: '', mcp: { url: 'stdio:test' } },
+    ]
+    const sent: CatalogAction[] = []
+    instance = mount(ModuleCatalog, { target: document.body, props: {
+        view: 'manage', rows: moduleRows({ modules }, {}), folders: moduleGroups([{ id: 'group', name: 'Group' }]),
+        applyOrder: ['m', 'c'], send: (value: CatalogAction) => { sent.push(value) },
+    } })
+    await tick()
+    const commands = [
+        [languageEnglish.editModule, 'edit'],
+        [languageEnglish.risuNest.contentUpdate.updateAction, 'update'],
+        [languageEnglish.download, 'export'],
+        [labels.convert, 'convert'],
+    ] as const
+    for (const [label, type] of commands) {
+        byLabel('Example ' + labels.more).click()
+        await tick()
+        action(label).click()
+        await tick()
+        expect(sent.pop()).toEqual({ type, id: 'm' })
+        expect(document.querySelector('dialog[open]')).toBeNull()
+    }
+    byLabel('Connection ' + labels.more).click()
+    await tick()
+    for (const [label] of commands) expect(action(label)).toBeUndefined()
+    expect(action(labels.toGroup)).toBeDefined()
+    expect(action(labels.remove)).toBeDefined()
+})
+
+it.each([
+    ['cancel', ''],
+    ['CharX', '0'],
+    ['RisuM', '1'],
+])('exports only the explicitly selected module format (%s)', async (choice, response) => {
+    const module = { id: 'm', name: 'Example', description: '' }
+    DBState.db.modules = [module]
+    downloads.select.mockResolvedValueOnce(response)
+    instance = mount(ModuleSettings, { target: document.body })
+    await tick()
+    byLabel(module.name + ' ' + labels.more).click()
+    await tick()
+    action(languageEnglish.download).click()
+    await tick()
+    expect(downloads.select).toHaveBeenCalled()
+    if (choice === 'CharX') expect(downloads.charx).toHaveBeenCalledWith(module)
+    else expect(downloads.charx).not.toHaveBeenCalled()
+    if (choice === 'RisuM') expect(downloads.risum).toHaveBeenCalledWith(module)
+    else expect(downloads.risum).not.toHaveBeenCalled()
+})
+
+it('keeps a modified group open on an outside click until the user saves or cancels', async () => {
+    DBState.db.moduleFolders = [{ id: 'group', name: 'Original' }]
+    instance = mount(ModuleSettings, { target: document.body })
+    await tick()
+    const openEditor = async () => {
+        byLabel('Original ' + labels.more).click()
+        await tick()
+        action(labels.groupEdit).click()
+        await tick()
+    }
+    const outside = () => document.querySelector<HTMLElement>('dialog .backdrop')!.click()
+    await openEditor()
+    outside()
+    await tick()
+    expect(document.querySelector('dialog[open]')).toBeNull()
+    await openEditor()
+    const name = document.querySelector<HTMLInputElement>('dialog input')!
+    name.value = 'Edited'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    await tick()
+    outside()
+    await tick()
+    expect(document.querySelector<HTMLInputElement>('dialog[open] input')?.value).toBe('Edited')
+    expect(DBState.db.moduleFolders[0].name).toBe('Original')
+    action(languageEnglish.cancel).click()
+    await tick()
+    expect(document.querySelector('dialog[open]')).toBeNull()
+    expect(DBState.db.moduleFolders[0].name).toBe('Original')
+})
+
+it('lets the character picker search collapsed groups and choose a single applicable module in display order', async () => {
+    const db = DBState.db
+    db.moduleFolders = [{ id: 'f', name: 'Style' }, { id: 'g', name: 'Other' }]
+    db.modules = ['Alpha', 'Beta', 'Gamma'].map(name => ({
+        id: name.toLowerCase(), name, description: '', folderId: name === 'Gamma' ? undefined : 'f',
+        regex: [{ comment: name, in: '', out: '', type: 'editinput' }],
+    }))
+    db.modules.push({ id: 'theme', name: 'Theme', description: '', folderId: 'g', backgroundEmbedding: 'body {}' })
+    db.moduleDisplayOrder = ['gamma', 'beta', 'alpha']
+    db.enabledModules = ['alpha']
+    const before = JSON.stringify(db)
+    let result: string | undefined
+    instance = mount(ModuleChatMenu, { target: document.body, props: { close: (id: string) => { result = id } } })
+    await tick()
+    const entries = () => [...document.querySelectorAll<HTMLElement>('.entry')].map(el => el.dataset.item)
+    expect(entries()).toEqual(['beta', 'alpha', 'gamma'])
+    expect(document.querySelector('[role="switch"], .batch-actions, .grip')).toBeNull()
+    expect(document.querySelector('[data-folder="g"]')).toBeNull()
+    byLabel(labels.collapse).click()
+    await tick()
+    expect(entries()).toEqual([])
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!
+    search.value = 'Style'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await tick()
+    expect(entries()).toEqual(['beta', 'alpha'])
+    document.querySelector<HTMLButtonElement>('.entry button')!.click()
+    await tick()
+    expect(result).toBe('beta')
+    expect(JSON.stringify(db)).toBe(before)
+})
+
+it('can cancel the character picker when no installed module can be applied', async () => {
+    DBState.db.modules = [{ id: 'theme', name: 'Theme', description: '', backgroundEmbedding: 'body {}' }]
+    let result: string | undefined
+    instance = mount(ModuleChatMenu, { target: document.body, props: { close: (id: string) => { result = id } } })
+    await tick()
+    expect(document.body.textContent).toContain(labels.noApplicable)
+    byLabel(languageEnglish.close).click()
+    expect(result).toBe('')
+})
+
+it('groups modules independently of run order and keeps the custom list after changing that order', async () => {
+    const db = DBState.db
+    db.moduleFolders = [{id:'f', name:'First group'}, {id:'g', name:'Other group'}]
+    db.modules = ['A','B','C'].map(id => ({ id, name:id, description:'', folderId: id === 'C' ? 'missing' : 'f' }))
+    db.enabledModules = ['A']
+    instance = mount(ModuleSettings, { target: document.body })
+    await tick()
+    const list = () => [...document.querySelectorAll<HTMLElement>('.entry')].map(el => el.dataset.item)
+    const menu = async (name: string, command: string) => {
+        byLabel(name + ' ' + labels.more).click()
+        await tick()
+        action(command).click()
+        await tick()
+    }
+    await menu('B', labels.up)
+    expect(list()).toEqual(['B', 'A', 'C'])
+    expect(db.moduleDisplayOrder).toEqual(['B', 'A', 'C'])
+    expect(db.modules[0]).toEqual({ id: 'A', name: 'A', description: '', folderId: 'f' })
+    expect(db.modules.map(item => item.id)).toEqual(['A','B','C'])
+    action(labels.enable).click()
+    await tick()
+    expect(db.enabledModules).toEqual(['A','B'])
+    action(labels.undo).click()
+    await tick()
+    expect(db.enabledModules).toEqual(['A'])
+    await menu('C', labels.toGroup)
+    const group = [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(button => button.textContent.includes('Other group'))!
+    group.click()
+    await tick()
+    expect(db.modules[2].folderId).toBe('g')
+    await menu('Other group', labels.up)
+    expect(db.moduleFolders.map(item => item.id)).toEqual(['g','f'])
+    expect(list()).toEqual(['C','B','A'])
+    expect(db.modules.map(item => item.id)).toEqual(['A','B','C'])
+    byLabel(labels.order).click()
+    await tick()
+    byLabel('A ' + labels.down).click()
+    await tick()
+    action(labels.save).click()
+    await tick()
+    expect(db.modules.map(item => item.id)).toEqual(['B','A','C'])
+    expect(list()).toEqual(['C','B','A'])
+    await menu('First group', labels.groupDelete)
+    action(labels.delete).click()
+    await tick()
+    expect(db.modules.map(item => item.folderId)).toEqual([undefined, undefined, 'g'])
+    expect(db.enabledModules).toEqual(['A'])
 })
 
 it('creates one module and keeps the same record when creation finishes', async () => {
     instance = mount(ModuleSettings, { target: document.body })
-    document.querySelector<HTMLButtonElement>('button')!.click()
+    byLabel(labels.add).click()
     await tick()
     expect(DBState.db.modules).toHaveLength(1)
     const module = DBState.db.modules[0]
@@ -70,8 +269,9 @@ async function editSecondModule() {
     DBState.db.modules = ['First', 'Second', 'Third'].map(id => ({ id, name: id, description: '' }))
     instance = mount(ModuleSettings, { target: document.body })
     await tick()
-    const row = [...document.querySelectorAll('span')].find(span => span.textContent === 'Second')!.parentElement!
-    row.querySelectorAll<HTMLButtonElement>('button')[3].click()
+    byLabel('Second ' + labels.more).click()
+    await tick()
+    action(languageEnglish.editModule).click()
     await tick()
 }
 
@@ -133,16 +333,13 @@ it('keeps concurrent regex edits when an import finishes after publication', asy
 })
 
 it('does not remove the last module when a pending deletion target has already disappeared', async () => {
-    let confirm!: (confirmed: boolean) => void
-    vi.mocked(alertConfirm).mockReturnValueOnce(new Promise(resolve => { confirm = resolve }))
     DBState.db.modules = ['First', 'Second'].map(id => ({ id, name: id, description: '' }))
     instance = mount(ModuleSettings, { target: document.body })
     await tick()
-    const row = [...document.querySelectorAll('span')].find(span => span.textContent === 'First')!.parentElement!
-    row.querySelectorAll<HTMLButtonElement>('button')[4].click()
+    await requestRemoval('First')
     DBState.db.modules.splice(0, 1)
     await tick()
-    confirm(true)
+    action(labels.delete).click()
     await tick()
     expect(DBState.db.modules.map(module => module.id)).toEqual(['Second'])
     expect(runtime.flushPendingData).not.toHaveBeenCalled()
@@ -155,8 +352,8 @@ it('deletes the assets of a removed module once the removal is saved', async () 
     ] as any
     instance = mount(ModuleSettings, { target: document.body })
     await tick()
-    const row = [...document.querySelectorAll('span')].find(span => span.textContent === 'First')!.parentElement!
-    row.querySelectorAll<HTMLButtonElement>('button')[4].click()
+    await requestRemoval('First')
+    action(labels.delete).click()
     await vi.waitFor(() => expect(core.invoke).toHaveBeenCalledWith('pds_asset_delete_orphaned_aliases', {
         expectedRevision: 1, owner: { keys: ['assets/first-map.png'], startedAtMs: expect.any(Number) },
     }))
@@ -182,8 +379,8 @@ it('drops the approval of a local MCP command once no remaining module runs it',
     instance = mount(ModuleSettings, { target: document.body })
     await tick()
     const remove = async (name: string) => {
-        const row = [...document.querySelectorAll('span')].find(span => span.textContent === name)!.parentElement!
-        ;[...row.querySelectorAll<HTMLButtonElement>('button')].at(-1)!.click()
+        await requestRemoval(name)
+        action(labels.delete).click()
         await vi.waitFor(() => expect(DBState.db.modules.some(module => module.name === name)).toBe(false))
     }
     // Removed first, so its approval check has settled once the later removal shows.
@@ -202,7 +399,7 @@ it.each(['the same button', 'leaving the page'])('stops the start of a tool serv
         return new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
     })
     instance = mount(ModuleSettings, { target: document.body })
-    const button = [...document.querySelectorAll('button')].at(-2)!
+    const button = byLabel(labels.mcp)
     button.click()
     await tick()
     expect(stopped!.aborted).toBe(false)

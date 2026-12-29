@@ -15,7 +15,7 @@ it('refuses a chat scope edit when a generation starts while it waits behind ano
     const current = app = await bootChatInteractionApp()
     const lease = await current.runtime.acquireCompleteConversation('module-scope-generation')
     cleanup.push(() => lease.release())
-    const { setModuleScope } = await import('./moduleScopes')
+    const { setModuleScopes } = await import('./moduleScopes')
     const { doingChat } = await import('./process/generationState')
     const { captureGenerationConversationOperation } = await import('./process/generationConversationOperation')
 
@@ -30,9 +30,9 @@ it('refuses a chat scope edit when a generation starts while it waits behind ano
         await held
         return commit(...args)
     })
-    const characterEdit = setModuleScope('character', 'synthetic-first', true)
+    const characterEdit = setModuleScopes('character', ['synthetic-first'], true)
     await started
-    const chatEdit = setModuleScope('chat', 'synthetic-queued', true)
+    const chatEdit = setModuleScopes('chat', ['synthetic-queued'], true)
 
     doingChat.set(true)
     cleanup.push(() => doingChat.set(false))
