@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { language } from 'src/lang'
-import { externalStorageStrings } from 'src/lib/Setting/ExternalStorage/strings'
+import { externalErrorMessage, externalStorageStrings } from 'src/lib/Setting/ExternalStorage/strings'
 import { syncStatusPanel } from 'src/ts/gui/syncStatusPanel'
 import { DBState, settingsOpen, SettingsMenuIndex } from 'src/ts/stores.svelte'
 import { externalRenewalRequest } from 'src/ts/setting/externalRenewalRequest'
@@ -79,6 +79,25 @@ it('lists server rows it knows and reads pending changes when an attempt ends, n
     DBState.db.risunestSyncStatusUi = false; await tick()
     expect(get(syncStatusPanel)).toBeNull()
     expect(document.querySelector('[data-sync-status-panel]')).toBeNull()
+})
+
+it.each(['server', 'external'] as const)('shows a failed sync with %s only until a later sync clears it', async target => {
+    const busy = { code: 'library-operation-busy', kind: 'localFailure' }
+    const actions = { syncNow: async () => { throw busy }, pauseSync: async () => {}, resumeSync: async () => {} }
+    const source = (failed: boolean): SyncStatusSource => target === 'server'
+        ? { ...actions, target, pendingChanges: async () => 0, view: { status: { configured: true, bound: true }, running: false, paused: false, error: failed ? busy.code : '' } as ServerSyncView }
+        : { ...actions, target, refresh() {}, syncStopped: false, failure: failed ? busy : undefined,
+            connection: { id: 'webdav-1', purpose: 'sync', status: 'ready' } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary }
+    const help = target === 'server' ? language.risuNest.serverSync.errorHelp : externalErrorMessage(externalStorageStrings('en'), busy)
+    const panel = () => document.querySelector('[data-sync-status-panel]')!
+    await open(source(false))
+    ;[...panel().querySelectorAll('button')].find(button => button.textContent?.trim() === language.risuNest.serverSync.syncNow)!.click()
+    // The status reports the failure a moment later.
+    await vi.waitFor(() => expect(panel().textContent).toContain(help))
+    syncStatus.set(source(true)); await tick()
+    expect(panel().textContent).toContain(help)
+    syncStatus.set(source(false)); await tick(); await tick()
+    expect(panel().textContent).not.toContain(help)
 })
 
 it('fits the sync panel on a narrow screen and moves it beside the sidebar when space allows', async () => {

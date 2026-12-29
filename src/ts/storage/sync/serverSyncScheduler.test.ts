@@ -392,6 +392,22 @@ describe('server LWW foreground scheduler', () => {
         expect(f.scheduler.isBlocked()).toBe(false); expect(f.push).toHaveBeenCalledTimes(2)
         f.scheduler.dispose()
     })
+    it('recovers from a clock recheck that failed for another reason once sync works again', async () => {
+        const f = fixture(); await f.scheduler.foreground(true); await vi.advanceTimersByTimeAsync(0)
+        f.scheduler.reportFailure({ code: 'clock-skew' })
+        const busy = { code: 'library-operation-busy', status: 409, retryable: true }
+        f.retryClock.mockRejectedValueOnce(busy)
+        await f.scheduler.conversationOpened(); expect(f.failed).toHaveBeenLastCalledWith(busy, false)
+        expect(f.recovered).not.toHaveBeenCalled()
+        let finish!: () => void
+        f.push.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+        await f.scheduler.conversationOpened(); await vi.advanceTimersByTimeAsync(0)
+        // The receive has worked. What waits to be sent has not gone out yet.
+        expect(f.recovered).not.toHaveBeenCalled()
+        finish(); await vi.advanceTimersByTimeAsync(0)
+        expect(f.recovered).toHaveBeenCalledOnce()
+        f.scheduler.dispose()
+    })
     it('reports a clock recheck that began after an outage delay as a retry', async () => {
         const f = fixture(); f.push.mockRejectedValueOnce(new Error('clock-skew'))
         await f.scheduler.foreground(true); await vi.advanceTimersByTimeAsync(0)

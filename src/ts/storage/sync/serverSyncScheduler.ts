@@ -112,8 +112,10 @@ export function createServerSyncScheduler(dependencies: ServerSyncSchedulerDepen
         if (blocked && !clockCodes.includes(blockedCode) && !formatCodes.includes(blockedCode)) return
         // A check that cannot reach the server keeps the format stop it already reports.
         if (blocked && formatCodes.includes(blockedCode) && !blocks(error)) return
-        if (lane) failedLanes.add(lane)
-        else if (isServerSyncUnavailable(error)) failedLanes.add('pull')
+        // Work outside the lanes, such as the check of a manual sync, is made good by the next receive and send.
+        // A receive alone shows that the server answers again.
+        failedLanes.add(lane ?? 'pull')
+        if (!lane && !isServerSyncUnavailable(error)) failedLanes.add('push')
         // Each outage delay since the last success advanced the epoch, so a request begun in one of them was a retry.
         const retried = epoch !== undefined && epoch > outageEpoch - outageAttempt
         // Concurrent lane failures share one delay. Edits and foreground changes do not bypass it.

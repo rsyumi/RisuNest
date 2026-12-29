@@ -29,6 +29,8 @@
     let pending = $state<number | undefined>()
     let running = $state<false | 'syncNow' | 'pauseSync' | 'resumeSync'>(false)
     let failure = $state('')
+    const reported = $derived($syncStatus?.target === 'server' ? $syncStatus.view.error : $syncStatus?.failure)
+    let failureReported = false
 
     function close() {
         syncStatusPanel.set(null)
@@ -58,6 +60,12 @@
             const source = get(syncStatus)
             if (source?.target === 'external') source.refresh()
         })
+    })
+    // A later sync that clears a failure from the status ends it here too.
+    $effect(() => {
+        if (!failure) failureReported = false
+        else if (reported) failureReported = true
+        else if (failureReported) failure = ''
     })
     // The panel belongs to the screen it opened on.
     $effect(() => {

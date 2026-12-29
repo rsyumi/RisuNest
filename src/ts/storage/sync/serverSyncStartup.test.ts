@@ -402,6 +402,39 @@ async function readCode(deviceId: string, text = language) {
     button(text.risuNest.serverSync.readRegistration)!.click(); await settle()
 }
 
+describe('a failure outside the receives and sends', () => {
+    const copy = language.risuNest.serverSync
+    const shown = () => [copy.errorHelp, copy.failed, copy.ready].filter(text => document.body.textContent!.includes(text))
+    const see = (value: string) => { Object.defineProperty(document, 'visibilityState', { value, configurable: true }); document.dispatchEvent(new Event('visibilitychange')) }
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); f.offline = false; see('visible') })
+    afterEach(() => { vi.useRealTimers() })
+    it('shows a refused Sync now until a receive and a send have both worked again', async () => {
+        await production.installServerSyncProduction(); await settle(); await settings()
+        expect(shown()).toEqual([copy.ready])
+        f.repairError = { code: 'library-operation-busy', status: 409, retryable: true }
+        f.pushError = { code: 'server-sync-busy', status: 409, retryable: true }
+        f.invoke.mockClear()
+        button(copy.syncNow)!.click(); await settle(); await settle()
+        expect(commands()).toContain('server_sync_lww_ack')
+        expect(shown()).toEqual([copy.errorHelp, copy.failed])
+        f.pushError = undefined
+        await vi.advanceTimersByTimeAsync(1000); await settle()
+        expect(shown()).toEqual([copy.ready])
+    })
+    it('shows a failure to leave the screen only until sync works again', async () => {
+        await production.installServerSyncProduction(); await settle(); await settings()
+        const base = f.invoke.getMockImplementation()!
+        f.invoke.mockImplementation(async (command, args) => {
+            if (command === 'server_sync_notify_stop') throw { code: 'server-sync-state-unavailable', status: 503, retryable: true }
+            return base(command, args)
+        })
+        see('hidden'); await settle()
+        expect(shown()).toEqual([copy.errorHelp, copy.failed])
+        see('visible'); await settle(); await settle()
+        expect(shown()).toEqual([copy.ready])
+    })
+})
+
 describe('a duplicate device connecting again with a registration code', () => {
     it('refuses a used code before reading the library and keeps connecting as a new device available', async () => {
         f.offline = false; f.pushError = { code: 'writer-collision', status: 409, retryable: false }

@@ -7,7 +7,7 @@ import { beginExternalProgress, clearExternalProgress } from 'src/ts/storage/syn
 const state = vi.hoisted(() => ({
     getState: vi.fn(),
     prepareHistoryDelete: vi.fn(),
-    syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(),
+    reportFailures: () => {}, syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(),
     stopped: new Set<string>(),
     form: undefined as undefined | { onconnected: (result: unknown) => Promise<void> },
     failures: new Map<string, unknown>(), remedy: true,
@@ -48,7 +48,7 @@ vi.mock('qrcode', async importOriginal => {
     return { default: { ...actual.default, toDataURL: state.qrDataUrl } }
 })
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(), alertNormal: vi.fn(), alertCheckboxConfirm: vi.fn(), alertActionConfirm: state.actionConfirm }))
-vi.mock('src/ts/storage/sync/external/lwwProduction', () => ({ requestExternalLwwNow: state.syncNow, switchExternalLwwLibraryFormat: state.switchFormat, isExternalLwwRunning: (id: string) => !state.stopped.has(id), supportsExternalLwwNewDevice: () => state.remedy, subscribeExternalLwwFailures(callback: (value: ReadonlyMap<string, unknown>) => void) { callback(new Map(state.failures)); return () => {} }, subscribeExternalLwwCatchUp(callback: (value: ReadonlySet<string>) => void) { callback(new Set()); return () => {} } }))
+vi.mock('src/ts/storage/sync/external/lwwProduction', () => ({ requestExternalLwwNow: state.syncNow, switchExternalLwwLibraryFormat: state.switchFormat, isExternalLwwRunning: (id: string) => !state.stopped.has(id), supportsExternalLwwNewDevice: () => state.remedy, subscribeExternalLwwFailures(callback: (value: ReadonlyMap<string, unknown>) => void) { state.reportFailures = () => callback(new Map(state.failures)); state.reportFailures(); return () => {} }, subscribeExternalLwwCatchUp(callback: (value: ReadonlySet<string>) => void) { callback(new Set()); return () => {} } }))
 vi.mock('src/ts/storage/sync/bindingRegistry', () => ({ bindSyncTarget: state.bind, unbindSyncTarget: state.unbind, resumeCurrentSyncBinding: state.resume, prepareBoundLibraryReplacement: state.prepareReplacement }))
 vi.mock('src/ts/storage/sync/syncPause', () => ({ pauseSync: state.pauseSync, resumeSync: state.resumeSync }) satisfies typeof import('src/ts/storage/sync/syncPause'))
 vi.mock('src/ts/storage/libraryCharacters', () => ({ hasLibraryCharacters: state.characters }))
@@ -1520,6 +1520,17 @@ describe('the sync switch', () => {
         expect(state.bind).not.toHaveBeenCalled()
         expect(toggle().checked).toBe(true)
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusReady)
+    })
+
+    it('shows a failed manual sync only until a later sync clears it', async () => {
+        state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
+        await show(selection('external', 'connection-1'))
+        const failure = { kind: 'localFailure' }
+        state.syncNow.mockImplementationOnce(async () => { state.failures.set('connection-1', failure); state.reportFailures(); throw failure })
+        ;[...target.querySelectorAll('button')].find(item => item.textContent?.trim() === strings.runSync)!.click(); await settle()
+        expect(target.querySelector('.group-alert')?.textContent).toContain(externalErrorMessage(strings, failure))
+        state.failures.clear(); state.reportFailures(); await settle()
+        expect(target.querySelector('.group-alert')).toBeNull()
     })
 
     it('pauses this sync target, keeps its switch on, and offers only resume until the pause clears', async () => {

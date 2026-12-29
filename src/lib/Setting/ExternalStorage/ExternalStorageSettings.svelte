@@ -81,6 +81,8 @@
     /** Which action is running, so only the button that started it shows a spinner. */
     let activeAction = $state('')
     let error = $state('')
+    // The text of a failed manual sync while the sync reports that failure as well.
+    let syncError: { connectionId: string, text: string } | undefined
     /** A failed background refresh, which the next successful refresh clears. */
     let pollError = $state('')
     /** The details tab picked on each card. A card shows its history until another tab is picked. */
@@ -147,8 +149,13 @@
         activeAction = `${action}:${connection.id}`
         const target = { kind: 'external', connectionId: connection.id } as const
         try { await (action === 'pause' ? pauseSync(target) : action === 'resume' ? resumeSync(target) : requestExternalLwwNow(connection.id)) }
-        // A pause from elsewhere ends a sync running here, which the badge already shows.
-        catch (reason) { if (!isSyncPaused(reason)) error = externalErrorMessage(strings, reason) }
+        catch (reason) {
+            // A pause from elsewhere ends a sync running here, which the badge already shows.
+            if (!isSyncPaused(reason)) {
+                error = externalErrorMessage(strings, reason)
+                syncError = syncFailures.has(connection.id) ? { connectionId: connection.id, text: error } : undefined
+            }
+        }
         finally {
             await refresh(true)
             busy = false
@@ -937,7 +944,13 @@
     })
 
     onMount(async () => {
-        stopSyncFailures = subscribeExternalLwwFailures(value => syncFailures = value)
+        stopSyncFailures = subscribeExternalLwwFailures(value => {
+            syncFailures = value
+            // A later sync that clears the failure ends its text too.
+            if (!syncError || value.has(syncError.connectionId)) return
+            if (error === syncError.text) error = ''
+            syncError = undefined
+        })
         stopSyncCatchUp = subscribeExternalLwwCatchUp(value => syncCatchingUp = value)
         stopProgress = subscribeExternalProgress(value => {
             const completed = [...value].some(([key, operation]) => operation.visible && operation.state === 'complete' && progress.get(key)?.state === 'running')

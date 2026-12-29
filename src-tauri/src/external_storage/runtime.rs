@@ -39,6 +39,21 @@ pub(crate) fn native_store<R: Runtime>(app: &AppHandle<R>) -> Result<PersistentS
     persistent_store::commands::with_store_mut(app.state(), |store| store.open_native_job_store())
         .map_err(local_error)
 }
+/// Claims the library for a step that someone waits for, on its blocking thread. A sweep of stored messages ends soon,
+/// so the step waits for it.
+pub(super) fn claim_after_sweep<T>(cancel: &Cancellation, mut claim: impl FnMut() -> std::result::Result<T, &'static str>) -> Result<T> {
+    let claimed = crate::native_file_jobs::admission::claim_after_sweep(|code| *code == "library-operation-busy", || {
+        if cancel.check().is_err() { return Err("cancelled"); }
+        claim()
+    });
+    cancel.check()?;
+    claimed.map_err(local_error)
+}
+pub(super) async fn claim_whole_library<R: Runtime>(app: &AppHandle<R>, cancel: &Cancellation) -> Result<crate::native_file_jobs::admission::Permit> {
+    let admission = app.state::<crate::native_file_jobs::NativeFileJobState>().admission.clone();
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || claim_after_sweep(&cancel, || admission.file(true))).await.map_err(local_error)?
+}
 pub(crate) fn record_connection_completion(
     app: &AppHandle,
     connection_id: &str,
@@ -235,15 +250,16 @@ pub(crate) async fn external_storage_set_sync_target(
             None => SyncTarget::None,
         };
         let state = app.state::<JobCommandState>();
-        let active = state.active.lock().map_err(local_error)?;
-        if !active.is_empty() {
-            return Err(ProviderError::new(ErrorKind::PreconditionFailed));
-        }
-        let admission = app
-            .state::<crate::native_file_jobs::NativeFileJobState>()
-            .admission
-            .clone();
-        let _permit = admission.file(true).map_err(local_error)?;
+        let without_jobs = || -> Result<_> {
+            let active = state.active.lock().map_err(local_error)?;
+            if !active.is_empty() {
+                return Err(ProviderError::new(ErrorKind::PreconditionFailed));
+            }
+            Ok(active)
+        };
+        drop(without_jobs()?);
+        let _permit = claim_whole_library(&app, &Cancellation::default()).await?;
+        let active = without_jobs()?;
         let selected = native_store(&app)?
             .external_select(&request.expected_selection_epoch, &target)
             .map_err(local_error)?;
@@ -1674,7 +1690,7 @@ async fn run_backup(
         } else {
             None
         };
-        let _permit = admission.file(true).map_err(local_error)?;
+        let _permit = claim_after_sweep(&probe.0, || admission.file(true))?;
         require_admitted_library(&worker_job, &pds.external_identity().map_err(local_error)?)?;
         let capture = match &retained {
             Some(id) => pds.reopen_external_capture(id).map_err(local_error)?,
@@ -1948,6 +1964,22 @@ mod tests {
         assert_eq!(dto["code"], "localFailure");
         assert_eq!(dto["action"], "retry");
         assert_eq!(dto["retryable"], true);
+    }
+
+    #[test]
+    fn a_step_that_needs_the_whole_library_waits_for_a_sweep_and_not_for_a_longer_job() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::test_app::mock_app();
+        app.manage(crate::native_file_jobs::NativeFileJobState::initialize(root.path().to_owned()));
+        let admission = app.state::<crate::native_file_jobs::NativeFileJobState>().admission.clone();
+        let claim = |cancel: &Cancellation| tauri::async_runtime::block_on(claim_whole_library(app.handle(), cancel)).map(drop).map_err(|error| error.kind);
+        let sweep = admission.file(false).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || { std::thread::sleep(std::time::Duration::from_millis(50)); drop(sweep); });
+            assert_eq!(claim(&Cancellation::default()), Ok(()));
+        });
+        let _export = admission.file(false).unwrap();
+        assert_eq!(claim(&Cancellation::default()), Err(ErrorKind::LocalFailure));
     }
 
     /// A long device-store write elsewhere, such as a publication persisting

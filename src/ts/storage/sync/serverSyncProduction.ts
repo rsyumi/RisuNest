@@ -744,7 +744,7 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     disposers.push(await listen<{ connected: boolean }>('risu-server-sync-notification', event => scheduler.socket(event.payload.connected)))
     const visibility = () => {
         if (!isPageHidden()) outOfTime = false
-        void updateForeground(!isPageHidden()).catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
+        void updateForeground(!isPageHidden()).catch(value => scheduler.reportFailure(value))
     }
     disposers.push(subscribePageVisibility(visibility))
     // A page Android keeps running off screen stays visible, so it hears the return only from the app's own start.

@@ -586,7 +586,7 @@ async fn finish_restore_bodies<R: Runtime>(app:&AppHandle<R>,connected:&Connecte
             confirm_restore_adoption_in_store(&store,&root,&request)?;
             break request;
         }
-        if permit.is_none() {permit=Some(app.state::<crate::native_file_jobs::NativeFileJobState>().admission.file(true).map_err(runtime::local_error)?);}
+        if permit.is_none() {permit=Some(runtime::claim_whole_library(app,cancel).await?);}
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
     drop(permit);
@@ -932,8 +932,7 @@ fn prepare_local_restore_in_store(
     restore_intent(job,expected_revision,header,prepared.as_ref().ok_or_else(corrupt)?.external_staging_id())?
     };
     stage_original_units(store,&intent.staging_id,&staging_root,&original_units,&cancel)?;
-    cancel.check()?;
-    permit.upgrade_staging().map_err(runtime::local_error)?;
+    runtime::claim_after_sweep(&cancel,|| permit.upgrade_staging())?;
     #[cfg(test)] write_before_commit(&root,store)?;
     let maintenance=CommitMaintenance{state,app_data_dir,guard:state.acquire_device_maintenance().map_err(pds_error)?};
     let committed=(||->Result<_> {
@@ -2034,6 +2033,38 @@ pub(crate) mod tests {
             assert_eq!([phases[0],phases[2],phases[3]],[("read",Some(2*units)),("validate",Some(objects)),("project",Some(records))]);
             for (phase,total) in phases {
                 assert_eq!(seen.iter().flatten().rev().find(|(name,..)|*name==phase).map(|&(_,done,_)|done),total,"{phase}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_restore_waits_for_a_sweep_before_it_replaces_the_library_unless_it_is_stopped() {
+        run(async {
+            let backup=packaged_backup(&[vec![53;4096]]).await;
+            for stop in [false,true] {
+                let directory=tempfile::tempdir().unwrap();
+                let root=directory.path();
+                let mut store=PersistentStore::open(root).unwrap();
+                let revision=store.revision().unwrap();
+                let job=admit(root,&store,&backup);
+                let (database,sections)=prepare_database_first_backup(root,&backup.connected,&job,&Cancellation::default()).await.unwrap();
+                let admission=std::sync::Arc::new(crate::native_file_jobs::admission::Admission::default());
+                let cancel=Cancellation::default();
+                let steps=std::cell::Cell::new(0);
+                // The second cleared share comes right before the restore takes the whole library.
+                let restored=activate_database_first_backup_observed(&mut store,&PersistentStoreState::default(),&job,database,sections,cancel.clone(),
+                    admission.staging().unwrap(),&|progress:Option<StagingProgress>| if progress.is_none() {
+                        steps.set(steps.get()+1);
+                        if steps.get()!=2 {return;}
+                        let (sweep,cancel)=(admission.file(false).unwrap(),cancel.clone());
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            if stop {cancel.cancel();}
+                            drop(sweep);
+                        });
+                    }).map(drop).map_err(|error|error.kind);
+                assert_eq!(restored,if stop {Err(ErrorKind::Cancelled)} else {Ok(())});
+                assert_eq!(store.revision().unwrap()>revision,!stop);
             }
         });
     }

@@ -1,5 +1,21 @@
-//! Native admission shared by file workers and server sync. No waiting or cancellation.
+//! Native admission shared by file workers and server sync. A claim is answered at once; only `claim_after_sweep` asks again.
 use std::sync::{Arc, Mutex};
+/// About a second. A file job that runs longer refuses the step.
+const SWEEP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+/// Makes a claim for a step that someone waits for. The sweep of stored messages holds the library only for a moment,
+/// so a claim that `busy` names as refused is made again until then. This blocks the thread. A step that can be stopped
+/// checks that in `claim`, whose other refusals end the wait.
+pub(crate) fn claim_after_sweep<T, E>(busy: impl Fn(&E) -> bool, mut claim: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    let deadline = std::time::Instant::now() + SWEEP_WAIT;
+    loop {
+        match claim() {
+            Err(error) if busy(&error) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
 #[derive(Default, Debug)]
 pub(crate) struct Admission(Mutex<State>);
 #[derive(Default, Debug)]
