@@ -925,6 +925,196 @@ describe('Chats imperative mount lifecycle', () => {
         expect(anchor.getBoundingClientRect().top).toBe(offset)
     })
 
+    // At its end the list cannot scroll further to make up for rows that are gone or not as high as before.
+    test.each([
+        { removedFirst: false, meanwhile: 'nothing' }, { removedFirst: true, meanwhile: 'nothing' },
+        { removedFirst: true, meanwhile: 'another source' }, { removedFirst: true, meanwhile: 'fewer rows' },
+        { removedFirst: true, meanwhile: 'another chat' }, { removedFirst: true, meanwhile: 'a position above 0' },
+    ])('keeps the reading place when a longer last message replaces the one at the end of the chat (removed first: $removedFirst, meanwhile: $meanwhile)', async ({ removedFirst, meanwhile }) => {
+        const rows = Array.from({ length: meanwhile === 'fewer rows' ? 42 : 2 }, (_, index) => makeMessage(index))
+        const last = rows.length - 1
+        const owner = makeCharacter([...rows])
+        const { source, adopt } = makeAdoptingViewportSource(owner, rows)
+        const { source: other, adopt: adoptOther } = makeAdoptingViewportSource(owner, rows)
+        onTestFinished(async () => {
+            if (mounted) await unmount(mounted)
+            mounted = undefined
+            source.dispose()
+            other.dispose()
+        })
+        if (meanwhile === 'fewer rows') vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return this.classList.contains('scroll-parent') ? 500 : 0
+        })
+        mounted = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner, initialViewportSource: source,
+            parserProjectionResolver: meanwhile === 'another source' ? undefined : residentRowParserResolver(rows, source, owner),
+        } })
+        await vi.waitFor(() => {
+            expect(probeElements(target).map(({ dataset }) => dataset.message)).toContain(`message-${last}`)
+            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+        })
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => {
+            // A browser can round the end of the list to 1 until the next layout.
+            scrollParent.scrollTop = Math.min(meanwhile === 'a position above 0' ? 1 : 0, scrollParent.scrollTop + top)
+        })
+        const heights: Record<string, number> = { [`message-${last}`]: 300, [`message-${last} and longer`]: 900 }
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this === scrollParent) return { top: 0, bottom: 500, height: 500 } as DOMRect
+            let bottom = 500 - Math.min(0, scrollParent.scrollTop)
+            for (let index = last; index >= 0; index--) {
+                const element = row(index)
+                if (!element) continue
+                const height = element.dataset.chatHeightPending ? parseFloat(element.style.minHeight)
+                    : heights[element.querySelector<HTMLElement>('[data-chat-probe]')?.dataset.message ?? ''] ?? 250
+                if (element === this) return { top: bottom - height, bottom, height } as DOMRect
+                bottom -= height
+            }
+            // The messages above that are not drawn.
+            return { top: bottom - 9_000, bottom, height: 9_000 } as DOMRect
+        })
+        const row = (index: number) => target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)!
+        const replaced = row(last)
+        scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+        for (const top of [-10, 0]) {
+            scrollParent.scrollTop = top
+            scrollParent.dispatchEvent(new Event('scroll'))
+        }
+        expect(row(last - 1).getBoundingClientRect().top).toBe(-50)
+
+        chatMountProbe.holdDisplay = true
+        if (removedFirst) {
+            rows.pop()
+            adopt()
+            await vi.waitFor(() => expect(row(last)).toBeNull())
+            expect(row(last - 1).getBoundingClientRect().top).toBe(250)
+        }
+        rows[last] = makeMessage(last, { role: 'char', data: `message-${last} and longer`, chatId: 'continued' })
+        adopt()
+        await vi.waitFor(() => {
+            for (const { index, instanceId } of chatMountProbe.mounts) if (index !== last) chatMountProbe.pendingDisplays.get(instanceId)?.()
+            expect(row(last).querySelector<HTMLElement>('[data-chat-probe]')?.dataset.message).toBe(`message-${last} and longer`)
+        })
+        expect(row(last)).not.toBe(replaced)
+        expect(row(last - 1).getBoundingClientRect().top).toBe(removedFirst ? -6 : -50)
+        if (meanwhile === 'another chat') {
+            const next = [makeMessage(100)]
+            ;(mounted as HarnessInstance).switchCharacter({ ...makeCharacter(next), chaId: 'next-character' }, next)
+            await domSettled()
+            expect(chatScreenState.readAnchor({ characterId: owner.chaId, conversationId: owner.chats[0].id! })).toMatchObject({ index: last - 1, relativeOffset: -50 })
+            return
+        }
+        if (meanwhile === 'another source') {
+            adoptOther()
+            await other.ensureRange({ startIndex: 0, limit: rows.length, reason: 'viewport' })
+            ;(mounted as HarnessInstance).setViewportSource(other)
+            await domSettled()
+        }
+        if (meanwhile === 'a position above 0') {
+            expect(scrollParent.scrollTop).toBe(1)
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            scrollParent.scrollTop = 0
+            scrollParent.dispatchEvent(new Event('scroll'))
+        }
+        if (meanwhile === 'fewer rows') {
+            const drawn = () => target.querySelectorAll('[data-chat-index]').length
+            const before = drawn()
+            TestResizeObserver.instances[0].emit(row(last - 2), 10_000)
+            await vi.waitFor(() => expect(drawn()).toBeLessThan(before))
+        }
+        await vi.waitFor(() => {
+            for (const settle of [...chatMountProbe.pendingDisplays.values()]) settle()
+            expect(row(last).dataset.chatHeightPending).toBeUndefined()
+        })
+        expect(row(last - 1).getBoundingClientRect().top).toBe(-50)
+    })
+
+    test('draws the messages that come into view without a scroll', async () => {
+        const messages = Array.from({ length: 30 }, (_, index) => makeMessage(index)), long = 25
+        mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: makeCharacter(messages) } })
+        const row = (index: number) => target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)
+        await vi.waitFor(() => {
+            expect(row(29)).not.toBeNull()
+            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+        })
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        let grown = 0
+        vi.spyOn(scrollParent, 'clientHeight', 'get').mockReturnValue(500)
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this === scrollParent) return { top: 0, bottom: 500, height: 500 } as DOMRect
+            let bottom = 500 - scrollParent.scrollTop - grown
+            for (const element of target.querySelectorAll<HTMLElement>('[data-chat-index], [data-chat-gap]')) {
+                const height = element.dataset.chatGap ? parseFloat(element.style.height) : element.dataset.chatIndex === String(long) ? 20_000 : 250
+                if (element === this) return { top: bottom - height, bottom, height } as DOMRect
+                bottom -= height
+            }
+            return { top: bottom, bottom, height: 0 } as DOMRect
+        })
+        TestResizeObserver.instances[0].emitBatch([row(long)!, 20_000], ...[26, 27, 28, 29].map((index): [Element, number] => [row(index)!, 250]))
+        scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -19_500 }))
+        scrollParent.scrollTop = -19_500
+        scrollParent.dispatchEvent(new Event('scroll'))
+        await vi.waitFor(() => expect(row(26)).toBeNull())
+        expect(row(long)!.getBoundingClientRect().bottom).toBe(19_000)
+
+        // A reply below that grows takes the messages above it with it.
+        grown = 18_900
+        TestResizeObserver.instances[0].emit(row(long)!, 20_001)
+        await vi.waitFor(() => expect(row(26)).not.toBeNull())
+    })
+
+    // Every commit that changes the rows renews their keys, and a removed message moves the ones after it to another index.
+    test.each([
+        { reader: 'the last message', index: 3, position: -400 }, { reader: 'a message before the last', index: 2, position: -700 },
+    ])('keeps the reader at $reader when an earlier message is removed', async ({ index, position }) => {
+        const rows = [0, 1, 2, 3].map((index) => makeMessage(index))
+        const owner = makeCharacter([...rows])
+        const { source, adopt } = makeAdoptingViewportSource(owner, rows)
+        onTestFinished(async () => {
+            if (mounted) await unmount(mounted)
+            mounted = undefined
+            source.dispose()
+        })
+        mounted = mount(ChatsHarness, { target, props: {
+            initialCharacter: owner, initialViewportSource: source, parserProjectionResolver: residentRowParserResolver(rows, source, owner),
+        } })
+        const shown = () => probeElements(target).map(({ dataset }) => dataset.message)
+        await vi.waitFor(() => {
+            expect(shown()).toHaveLength(4)
+            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+        })
+        const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
+        scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) => {
+            scrollParent.scrollTop = Math.min(0, scrollParent.scrollTop + top)
+        })
+        const probe = (element: Element) => element.querySelector<HTMLElement>('[data-chat-probe]')?.dataset.message
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            if (this === scrollParent) return { top: 0, bottom: 500, height: 500 } as DOMRect
+            let bottom = 500 - scrollParent.scrollTop
+            for (const element of [...target.querySelectorAll<HTMLElement>('[data-chat-index]')]
+                .sort((left, right) => Number(right.dataset.chatIndex) - Number(left.dataset.chatIndex))) {
+                const height = element.dataset.chatHeightPending ? parseFloat(element.style.minHeight) : probe(element) === 'message-3' ? 900 : 300
+                if (element === this) return { top: bottom - height, bottom, height } as DOMRect
+                bottom -= height
+            }
+            return { top: bottom, bottom, height: 0 } as DOMRect
+        })
+        const place = () => [...target.querySelectorAll('[data-chat-index]')].find((element) => probe(element) === `message-${index}`)!
+            .getBoundingClientRect().top
+        scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+        scrollParent.scrollTop = position
+        scrollParent.dispatchEvent(new Event('scroll'))
+        expect(place()).toBe(0)
+
+        rows.splice(1, 1)
+        adopt()
+        await vi.waitFor(() => {
+            expect(shown().sort()).toEqual(['message-0', 'message-2', 'message-3'])
+            expect(target.querySelector('[data-chat-mount-pending]')).toBeNull()
+        })
+        expect(place()).toBe(0)
+    })
+
     // The row reserves an estimated height until then, so a jump to it would end at the wrong place.
     test.each([
         ['same', 'message', 'before'], ['same', 'message', 'during'], ['same', 'latest', 'during'], ['replaced', 'latest', 'during'],
@@ -1022,6 +1212,27 @@ describe('Chats imperative mount lifecycle', () => {
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+
+        test('keeps the place of a scroll in the frame of a correction', async () => {
+            const { anchor, place, settleGrowing, scrollParent, scrollBy, scrollTo } = await mountWithPendingRow()
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }))
+            scrollTo(-10)
+            settleGrowing()
+            await domSettled()
+            await nextFrame()
+            await nextFrame()
+            place(anchor, () => 150 - scrollParent.scrollTop, () => 400)
+            ;(mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            expect(scrollBy).toHaveBeenLastCalledWith({ top: 50, behavior: 'instant' })
+            scrollTo(-160)
+            const offset = anchor.getBoundingClientRect().top
+            await nextFrame()
+            await nextFrame()
+            ;(mounted as HarnessInstance).replaceParserDependencies()
+            await domSettled()
+            expect(anchor.getBoundingClientRect().top).toBe(offset)
+        })
 
         // The correction takes over the position of a scroll before the event of that scroll comes.
         test.each(['released', 'drawn'])('keeps the place of a scroll whose event comes after rows were %s', async (change) => {
@@ -2847,7 +3058,7 @@ describe('Chats imperative mount lifecycle', () => {
         const heights = new Map<number, number>()
 
         /** Opens a chat at a saved place, in a list laid out from its end. Only the row of the place has its height already. */
-        async function reopen({ os = 'ios', at = 100, place = -18, shown = place, longLast = 0 }: {
+        async function reopen({ os = 'ios', at = 100, place = -18, shown = place, longLast = 0, saved = false }: {
             os?: PlatformShape['os']
             at?: number
             place?: number
@@ -2855,6 +3066,8 @@ describe('Chats imperative mount lifecycle', () => {
             shown?: number
             /** The height of a last message that is not prepared yet. */
             longLast?: number
+            /** The messages come from the store, and every commit gives their rows new keys. */
+            saved?: boolean
         } = {}) {
             platform.shape = { runtime: 'tauri', os }
             onTestFinished(() => { platform.shape = { runtime: 'web', os: 'windows' } })
@@ -2862,18 +3075,24 @@ describe('Chats imperative mount lifecycle', () => {
             if (longLast) heights.set(199, longLast)
             const top = (element: HTMLElement) => {
                 let end = 500
-                for (const sibling of [...element.parentElement!.children] as HTMLElement[]) {
-                    end -= height(sibling)
-                    if (sibling === element) break
-                }
+                for (let below: Element | null = element; below; below = below.previousElementSibling) end -= height(below as HTMLElement)
                 return end - scrollParent.scrollTop
             }
-            const height = (element: HTMLElement) => parseFloat(element.style.height || element.style.minHeight) ||
-                (heights.get(Number(element.dataset.chatIndex)) ?? 100)
+            // Only gaps and rows without a height have one in their style, which is slow to read here.
+            const styled = new Map<string, number>()
+            const styleHeight = (element: HTMLElement) => {
+                const style = element.getAttribute('style')
+                if (style === null) return 0
+                if (!styled.has(style)) styled.set(style, parseFloat(element.style.height || element.style.minHeight))
+                return styled.get(style)!
+            }
+            const height = (element: HTMLElement) => styleHeight(element) ||
+                (heights.get(Number(element.getAttribute('data-chat-index') ?? NaN)) ?? 100)
             vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
                 if (this.classList.contains('scroll-parent')) return { top: 0, bottom: 500, height: 500 } as DOMRect
                 if (!this.dataset.chatGap && !this.dataset.chatRenderKey) return { top: 0, bottom: 0, height: 0 } as DOMRect
-                return { top: top(this), bottom: top(this) + height(this), height: height(this) } as DOMRect
+                const start = top(this), own = height(this)
+                return { top: start, bottom: start + own, height: own } as DOMRect
             })
             // iOS keeps the view in place itself when rows below it change their height, and adds a relative scroll to that.
             let laidOut = 0
@@ -2888,7 +3107,15 @@ describe('Chats imperative mount lifecycle', () => {
             const character = makeCharacter(messages)
             chatScreenState.writeAnchor({ characterId: character.chaId, conversationId: character.chats[0].id! },
                 { index: at, messageId: messages[at].chatId, relativeOffset: place, latest: false })
-            mounted = mount(ChatsHarness, { target, props: { initialMessages: messages, initialCharacter: character } })
+            const store = saved ? makeAdoptingViewportSource(character, messages) : null
+            if (store) onTestFinished(async () => {
+                if (mounted) await unmount(mounted)
+                mounted = undefined
+                store.source.dispose()
+            })
+            mounted = mount(ChatsHarness, { target, props: store
+                ? { initialCharacter: character, initialViewportSource: store.source, parserProjectionResolver: residentRowParserResolver(messages, store.source, character) }
+                : { initialMessages: messages, initialCharacter: character } })
             const scrollParent = target.querySelector<HTMLElement>('.scroll-parent')!
             scrollParent.scrollBy = vi.fn().mockImplementation(({ top = 0 }: ScrollToOptions) =>
                 move(() => scrollParent.scrollTop + top + (os === 'ios' ? laidOut - contentHeight() : 0)))
@@ -2897,7 +3124,7 @@ describe('Chats imperative mount lifecycle', () => {
             const settle = (wanted: (index: number) => boolean, done: () => boolean) => vi.waitFor(() => {
                 for (const { index, instanceId } of chatMountProbe.mounts) if (wanted(index)) chatMountProbe.pendingDisplays.get(instanceId)?.()
                 expect(done()).toBe(true)
-            })
+            }, { interval: 5 })
             // The rows at the end of the chat are prepared before it goes to the place.
             await settle(index => index === at || (index > 190 && !(longLast && index === 199)), () => row(at) !== null && !row(at)!.dataset.chatHeightPending)
             await vi.waitFor(() => expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled())
@@ -2912,7 +3139,18 @@ describe('Chats imperative mount lifecycle', () => {
                 heights.set(index, to)
                 TestResizeObserver.instances[0].emit(row(index)!, to)
             }
-            return { scrollParent, row, settle, scroll, grow, place, offset: () => top(row(at)!) }
+            /** Saves a change of the messages, and waits until the rows that it draws again have their heights. */
+            const commit = async (change: (messages: Message[]) => void) => {
+                chatMountProbe.holdDisplay = false
+                const drawn = chatMountProbe.mounts.length
+                change(messages)
+                store!.adopt()
+                await vi.waitFor(() => {
+                    expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn)
+                    expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
+                })
+            }
+            return { scrollParent, messages, row, settle, scroll, grow, commit, place, offset: () => top(row(at)!) }
         }
 
         const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
@@ -2976,6 +3214,38 @@ describe('Chats imperative mount lifecycle', () => {
             expect(offset()).toBe(place + 300)
         })
 
+        test.each([
+            { name: 'the browser moves the list for it', by: -60, moved: 0 },
+            { name: 'the browser moves the list for the keyboard', keyboard: 320, by: -320, moved: 0 },
+            // The search of the browser, a selection drawn upwards or a screen reader gives no other sign.
+            { name: 'somebody scrolls farther than that', by: -500, moved: 500 },
+        ])('moves by $moved px when a message grows by 60 px and $name', async ({ keyboard = 0, by, moved }) => {
+            const { row, settle, scroll, grow, place, offset } = await reopen({ os: 'windows' })
+            await settle(index => index > 100, () => [101, 102, 103].every(index => !row(index)!.dataset.chatHeightPending))
+            grow(103, 160)
+            const list = target.querySelector<HTMLElement>('.scroll-parent')!
+            vi.spyOn(list, 'clientHeight', 'get').mockReturnValue(list.clientHeight + keyboard)
+            await scroll(by)
+            await nextFrame()
+            await nextFrame()
+            expect(offset()).toBe(place + moved)
+        })
+
+        // Its picture comes between the rows that are drawn, before the browser reports the new height.
+        test.each([
+            { name: 'leaves the end of the chat to', up: 0, end: 0 },
+            { name: 'stays 20 px above the end beside', up: 20, end: -380 },
+        ])('$name a message that grew before the next row is drawn', async ({ up, end }) => {
+            const { scrollParent, settle, scroll } = await reopen({ os: 'windows', at: 195, place: 0, longLast: 100 })
+            await settle(index => index > 190 && index !== 194, () => [193, 195, 196, 197, 198, 199].every(index => !target.querySelector<HTMLElement>(`[data-chat-index="${index}"]`)?.dataset.chatHeightPending))
+            await scroll(-100)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+            await scroll(100 - up)
+            heights.set(197, 460)
+            await settle(index => index === 194, () => !target.querySelector<HTMLElement>('[data-chat-index="194"]')!.dataset.chatHeightPending)
+            expect(scrollParent.scrollTop).toBe(end)
+        })
+
         test('is reached once a long last message has its height', async () => {
             const { row, settle, place, offset } = await reopen({ at: 198, shown: 144, longLast: 800 })
             await settle(index => index === 199, () => !row(199)!.dataset.chatHeightPending)
@@ -2994,6 +3264,229 @@ describe('Chats imperative mount lifecycle', () => {
             const distance = scrollParent.scrollTop
             grow(199, 760)
             expect(scrollParent.scrollTop).toBe(distance)
+        })
+
+        test.each([
+            { name: 'another last message', up: 20, change: (messages: Message[]) => { messages[199] = makeMessage(199, { role: 'char', chatId: 'reply' }) } },
+            { name: 'a removed message far above', up: 20, change: (messages: Message[]) => { messages.splice(3, 1) } },
+            { name: 'a removed message far above', up: 300, change: (messages: Message[]) => { messages.splice(3, 1) } },
+        ])('stays when a message grows after $name, $up px above the end', async ({ up, change }) => {
+            const { settle, scroll, grow, commit } = await reopen({ at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-up)
+            const row = (message: string) => probeElements(target).find(({ dataset }) => dataset.message === message)!.closest<HTMLElement>('[data-chat-index]')!
+            const place = row('message-196').getBoundingClientRect().top
+            await commit(change)
+            expect(row('message-196').getBoundingClientRect().top).toBe(place)
+            grow(Number(row('message-198').dataset.chatIndex), 600)
+            expect(row('message-196').getBoundingClientRect().top).toBe(place)
+        })
+
+        test.each(['ios', 'windows'] as const)('stays above a message that is drawn again and gets its height later on %s', async (os) => {
+            const { row, settle, scroll, grow, messages } = await reopen({ os, at: 195, place: 0 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-300)
+            const place = row(195)!.getBoundingClientRect().top, drawn = chatMountProbe.mounts.length
+            chatMountProbe.holdDisplay = false
+            ;(mounted as HarnessInstance).setMessages(messages.with(199, { ...messages[199], disabled: true }))
+            await vi.waitFor(() => expect(chatMountProbe.mounts.length).toBeGreaterThan(drawn))
+            await nextFrame()
+            grow(199, 900)
+            await nextFrame()
+            await nextFrame()
+            expect(row(195)!.getBoundingClientRect().top).toBe(place)
+        })
+
+        // Desktop WebKit scrolls outside the page, which a correction would set back. It waits until the wheel rests.
+        test.each([
+            { os: 'macos', wheel: 'turns', rest: 0, corrected: false }, { os: 'macos', wheel: 'has stopped', rest: 500, corrected: true },
+            { os: 'windows', wheel: 'turns', rest: 0, corrected: true },
+        ] as const)('is corrected on $os when a message grows after a commit and the wheel $wheel: $corrected', async ({ os, rest, corrected }) => {
+            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os, at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+            const start = performance.now(), clock = vi.spyOn(performance, 'now').mockReturnValue(start)
+            await scroll(-300)
+            await commit(messages => { messages.splice(3, 1) })
+            clock.mockReturnValue(start + rest)
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+            onTestFinished(() => { vi.useRealTimers() })
+            grow(197, 600)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(corrected ? -800 : -300)
+            if (corrected) return
+            clock.mockReturnValue(start + 400)
+            vi.advanceTimersByTime(400)
+            expect(scrollParent.scrollTop).toBe(-800)
+        })
+
+        test.each([
+            { name: 'a message of the user', up: 0, message: { role: 'user' }, isStreaming: false },
+            { name: 'a reply that is still written', up: 0, message: { role: 'char' }, isStreaming: true },
+            { name: 'a reply that is still written', up: 20, message: { role: 'char' }, isStreaming: true },
+            { name: 'a reply that is still written instead of the last message', up: 50, message: { role: 'char' }, isStreaming: true },
+        ] as const)('$up px above the end when $name comes and grows', async ({ name, up, message, isStreaming }) => {
+            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-100)
+            await scroll(100 - up)
+            const last = name.endsWith('last message') ? 199 : 200
+            if (last === 199) await commit(messages => { messages.pop() })
+            ;(mounted as HarnessInstance).setStreaming(isStreaming)
+            await commit(messages => { messages.push(makeMessage(200, message)) })
+            grow(last, 400)
+            await nextFrame()
+            await nextFrame()
+            // The reader at the end goes along, another one stays at the message.
+            expect(scrollParent.scrollTop).toBe(up === 0 ? 0 : last === 200 ? -up - 400 : -up - 300)
+        })
+
+        // A browser can also move the list for a new height after a correction for it.
+        test.each([
+            { who: 'the browser', last: 0, after: 500, top: -800 }, { who: 'the reader', last: 0, after: 100, top: -1000 },
+            { who: 'the reader', last: 400, after: 500, top: -1000 },
+        ])('counts a move $after ms after a turn of the wheel that went on for $last ms as one of $who', async ({ last, after, top }) => {
+            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            let height = 20_000
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            const start = performance.now(), clock = vi.spyOn(performance, 'now').mockReturnValue(start)
+            scrollParent.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }))
+            await scroll(-200)
+            clock.mockReturnValue(start + last)
+            await scroll(-100)
+            await commit(messages => { messages.splice(3, 1) })
+            clock.mockReturnValue(start + after)
+            height += 500
+            grow(197, 600)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(-800)
+            await scroll(-200)
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
+        test.each([
+            { jump: 'jumpToLatestMessage', what: 'a message above gets its height', index: 197 }, { jump: 'jumpToBottom', what: 'a message above gets its height', index: 197 },
+            { jump: 'jumpToLatestMessage', what: 'the last message is written on', index: 199 }, { jump: 'jumpToBottom', what: 'the last message is written on', index: 199 },
+        ] as const)('is the end of the chat after $jump while $what', async ({ jump, index }) => {
+            const { scrollParent, settle, grow } = await reopen({ os: 'windows' })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance)[jump]()
+            expect(scrollParent.scrollTop).toBe(0)
+            grow(index, 600)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(0)
+        })
+
+        const mouse = (type: string, clientY: number, init: PointerEventInit = {}) =>
+            new PointerEvent(type, { bubbles: true, pointerType: 'mouse', clientY, buttons: 1, ...init })
+        test.each<{ name: string; top: number; act: (row: HTMLElement) => void }>([
+            { name: 'a selection is drawn upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', -10))
+            } },
+            { name: 'the middle button pulls upwards', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 4 }))
+            } },
+            { name: 'the mouse goes up after a click with the middle button', top: -20, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+                row.dispatchEvent(mouse('pointerup', 400, { button: 1, buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 360, { buttons: 0 }))
+            } },
+            { name: 'a message is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 398))
+            } },
+            { name: 'the middle button is pressed', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400, { button: 1, buttons: 4 }))
+            } },
+            { name: 'a selection was drawn', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointerup', 360, { buttons: 0 }))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            { name: 'a button was released outside the window', top: 0, act: (row) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                row.dispatchEvent(mouse('pointermove', 300, { buttons: 0 }))
+            } },
+            ...(['pointercancel', 'blur'] as const).map(type => ({ name: `a selection ended with ${type}`, top: 0, act: (row: HTMLElement) => {
+                row.dispatchEvent(mouse('pointerdown', 400))
+                row.dispatchEvent(mouse('pointermove', 360))
+                window.dispatchEvent(new Event(type))
+            } })),
+        ])('is $top at the end of the chat when the list moves up 20 px while a message grows and $name', async ({ top, act }) => {
+            const { scrollParent, row, settle, scroll, grow } = await reopen({ os: 'windows' })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            act(row(199)!)
+            grow(199, 600)
+            await scroll(-20)
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
+        test.each([{ from: 'somebody', by: -700, top: -700 }, { from: 'the browser', by: -60, top: 0 }])('is $top at the end of the chat when $from moved the list and a message is replaced before its event', async ({ by, top }) => {
+            const { scrollParent, settle, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            let height = 20_000
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            await nextFrame()
+            const now = performance.now.bind(performance)
+            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
+            height += 60
+            scrollParent.scrollTop = by
+            await commit(messages => { messages[198] = makeMessage(198, { chatId: 'another' }) })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
+        test('is the end of the chat again a second after another last message', async () => {
+            const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(0)
+            await commit(messages => { messages[199] = makeMessage(199, { role: 'char', chatId: 'reply' }) })
+            const now = performance.now.bind(performance)
+            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
+            grow(199, 160)
+            await nextFrame()
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(0)
+        })
+
+        test('is reached by a late height after the list reported its first width', async () => {
+            const { scrollParent, settle, grow, place, offset } = await reopen({ os: 'windows', at: 198, shown: 144, longLast: 60 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            expect(scrollParent.scrollTop).toBe(0)
+            expect(offset()).not.toBe(place)
+            Object.defineProperty(scrollParent, 'clientWidth', { value: 500 })
+            TestResizeObserver.instances[0].emit(scrollParent, 500)
+            grow(199, 800)
+            await nextFrame()
+            await nextFrame()
+            expect(offset()).toBe(place)
+        })
+
+        test.each([0, 12])('is the end of the chat when another screen replaces it %i px above the end', async (up) => {
+            const { settle, scroll } = await reopen({ os: 'windows', at: 195, place: 0 })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            await scroll(-300)
+            await scroll(300 - up)
+            const { chaId, chats } = (mounted as HarnessInstance).getCurrentCharacter()
+            await unmount(mounted!)
+            mounted = undefined
+            expect(chatScreenState.readAnchor({ characterId: chaId, conversationId: chats[0].id! })).toMatchObject({ latest: true })
         })
 
         test('is the new one when the chat is left after a scroll', async () => {
@@ -3244,6 +3737,8 @@ describe('Chats imperative mount lifecycle', () => {
             bottom: 500,
             height: 500,
         } as DOMRect)
+        // Above the end of the chat, as after the jump.
+        scrollParent.scrollTop = -1_000
         scrollParent.scrollBy = vi.fn()
         for (const wrapper of target.querySelectorAll<HTMLElement>('[data-chat-render-key]')) {
             const index = Number(wrapper.dataset.chatViewportIndex)
@@ -3729,7 +4224,7 @@ describe('Chats imperative mount lifecycle', () => {
         expect(onScrollMove).not.toHaveBeenCalled()
 
         // Scroll anchoring moves the position without input while rows grow.
-        scrollParent.scrollTop -= 100
+        scrollParent.scrollTop = -400
         scrollParent.dispatchEvent(new Event('scroll'))
         expect(onScrollMove).not.toHaveBeenCalled()
 
@@ -3866,6 +4361,7 @@ describe('Chats imperative mount lifecycle', () => {
         'jump',
         'text-tab',
         'text-arrow',
+        'search',
     ])(
         'keeps the initial latest message visible through delayed layout until %s navigation',
         async (intent) => {
@@ -3952,10 +4448,21 @@ describe('Chats imperative mount lifecycle', () => {
                     }),
                 )
             }
-            if (intent === 'handoff') {
+            // The list keeps its height: one row grows by what others lose.
+            const resizeRows = () => {
+                for (const [offset, height] of [1_300, 50, 50, 50, 50].entries()) {
+                    const row = target.querySelector<HTMLElement>(`[data-chat-index="${100 + offset}"]`)!
+                    observer.emit(row, 300)
+                    observer.emit(row, height)
+                }
+            }
+            if (intent === 'search') resizeRows()
+            if (intent === 'handoff' || intent === 'search') {
                 const replacementCharacter = makeCharacter(
                     structuredClone(messages),
                 )
+                // Another chat takes over with its own frames.
+                if (intent === 'search') replacementCharacter.chats[0].id = 'another-chat'
                 const { source: replacementSource } =
                     makeViewportSource(replacementCharacter)
                 source.dispose()
@@ -3965,14 +4472,32 @@ describe('Chats imperative mount lifecycle', () => {
                 )
                 await domSettled()
             }
+            if (intent === 'search') {
+                // Its messages are drawn, and those heights are too old to explain a move.
+                await vi.waitFor(() => {
+                    for (const [id, callback] of [...frames]) {
+                        frames.delete(id)
+                        callback(performance.now())
+                    }
+                    expect(target.querySelector('[data-chat-index]')).not.toBeNull()
+                    expect(target.querySelector('[data-chat-height-pending]')).toBeNull()
+                })
+                vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 500)
+            }
             const jump =
                 intent === 'jump'
                     ? (mounted as HarnessInstance).jumpTo(100)
                     : undefined
-            // WebView scroll anchoring and genuine input both dispatch scroll events.
-            // Only the explicit input above transfers ownership away from initial layout.
+            // WebView scroll anchoring and genuine input both dispatch scroll events. Only the explicit input above,
+            // or a move that no height explains, transfers ownership away from initial layout.
+            if (intent === 'layout' || intent === 'handoff' || intent === 'text-arrow') resizeRows()
             scrollParent.scrollTop = -1_981
             scrollParent.dispatchEvent(new Event('scroll'))
+            // The rows of the other chat have no layout here, only the scroll itself counts.
+            if (intent === 'search') {
+                expect(scrollParent.scrollTop).toBe(-1_981)
+                return
+            }
             for (let step = 0; step < 4; step++) {
                 await domSettled()
                 for (const [id, callback] of [...frames]) {
