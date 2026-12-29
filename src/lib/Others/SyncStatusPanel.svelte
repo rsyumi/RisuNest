@@ -11,6 +11,7 @@
     import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
     import { serverSyncErrorMessage } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { syncStatus } from 'src/ts/storage/sync/syncStatus'
+    import { isShownBySyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
     import { externalRenewalTarget, syncStatusDisplay } from 'src/ts/storage/sync/syncStatusView'
     import { openExternalRenewal } from 'src/ts/setting/externalRenewalRequest'
     import { DBState, settingsOpen, SettingsMenuIndex, sideBarStore } from 'src/ts/stores.svelte'
@@ -100,8 +101,8 @@
         try {
             await source[action]()
         } catch (error) {
-            // A pause from elsewhere ends a sync running here, which the badge already shows.
-            if (!isSyncPaused(error)) failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
+            // A pause from elsewhere ends a sync running here, which the badge already shows. The status shows a failed sync.
+            if (!isSyncPaused(error) && !isShownBySyncStatus(error)) failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
         } finally {
             running = false
         }

@@ -11,6 +11,7 @@ import { beginDeferredMobileBackgroundTask, runWithDeferredMobileBackgroundTask,
 import { isBackgroundExpiryReason } from '../../iosNative'
 import { fencePluginExecutionForAuthorityReplacement, invalidatePluginCachesAfterAuthorityReplacement, restartPluginsAfterAuthorityReplacement } from 'src/ts/plugins/apiV3/v3.svelte'
 import { registerSyncBindingTransport, resumeCurrentSyncBinding } from './bindingRegistry'
+import { leaveToSyncStatus } from './syncStatusFailure'
 import { isSyncPaused, SyncPausedError, type SyncBindingTransport, type BindingContext, type BindingOutcome, type SyncBindingOptions, type StagedSyncTarget } from './bindingFlow'
 import { createNativeSyncBindingBridge, replaceNativeSyncBinding, replaceNativeSyncBindingAsNewDevice } from './bindingNative'
 import { createServerSyncScheduler, integrityCodes, isServerSyncUnavailable, serverSyncErrorCode } from './serverSyncScheduler'
@@ -447,7 +448,7 @@ const transientTransportFailure = (value: unknown) => {
 const settingsResolvedFailure = (value: unknown) => ['unauthorized', 'invalid-device-token', 'server-epoch-changed', 'device-credential-unavailable'].includes(serverSyncErrorCode(value))
 async function resumeCurrentServerBinding(state: BindingContext['state']): Promise<void> {
     try { await resumeCurrentSyncBinding(state.target) }
-    catch (value) { if (!isSyncPaused(value)) recordFailure(failures(value)[0]); await controller.ensureStatus(); throw value }
+    catch (value) { if (!isSyncPaused(value)) { recordFailure(failures(value)[0]); leaveToSyncStatus(value) } await controller.ensureStatus(); throw value }
 }
 /** Sends queued pages until none remain; without `drain` it stops when sync halts. */
 async function pushAvailable(captured: BindingContext, drain = false): Promise<void> {
@@ -784,7 +785,7 @@ export async function installServerSyncProduction({ resumeBound = true }: { resu
     disposers.push(await listen<{ connected: boolean }>('risu-server-sync-notification', event => scheduler.socket(event.payload.connected)))
     const visibility = () => {
         if (!isPageHidden()) outOfTime = false
-        void updateForeground(!isPageHidden()).catch(value => { if (serverSyncErrorCode(value) === 'cancelled') return; recordFailure(value); changed() })
+        void updateForeground(!isPageHidden()).catch(value => scheduler.reportFailure(value))
     }
     disposers.push(subscribePageVisibility(visibility))
     // A page Android keeps running off screen stays visible, so it hears the return only from the app's own start.

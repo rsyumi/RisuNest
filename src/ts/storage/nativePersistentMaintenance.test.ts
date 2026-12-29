@@ -286,13 +286,19 @@ describe('native persistent maintenance', () => {
         expect(mocks.invoke.mock.calls).toEqual([['pds_snapshot_list']])
     })
 
-    it('retries a busy sweep without taking another snapshot', async () => {
+    it.each([
+        ['is not admitted', () => Promise.resolve(null)],
+        ['meets a commit', () => Promise.reject({ code: 'commit-busy', message: 'previous commit is still finishing' })],
+    ])('retries a sweep that %s without taking another snapshot', async (_, busy) => {
         vi.useFakeTimers()
         vi.stubGlobal('requestIdleCallback', undefined)
-        mocks.invoke.mockResolvedValueOnce([{ modifiedAt: Date.now() }]).mockResolvedValueOnce(null).mockResolvedValue(false)
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        mocks.invoke.mockResolvedValueOnce([{ modifiedAt: Date.now() }]).mockImplementationOnce(busy).mockResolvedValue(false)
         schedulePeriodicNativeSnapshot()
         await vi.advanceTimersByTimeAsync(2000)
         expect(mocks.invoke.mock.calls).toEqual([['pds_snapshot_list'], ['pds_message_object_sweep'], ['pds_message_object_sweep']])
+        expect(consoleError).not.toHaveBeenCalled()
+        consoleError.mockRestore()
     })
 
     it('sweeps stored message objects even when the snapshot check fails', async () => {

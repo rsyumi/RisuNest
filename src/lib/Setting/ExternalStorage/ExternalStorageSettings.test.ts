@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { beginExternalProgress, clearExternalProgress } from 'src/ts/storage/sync/external/progress'
+import { leaveToSyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
 
 const state = vi.hoisted(() => ({
     getState: vi.fn(),
     prepareHistoryDelete: vi.fn(),
-    syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(),
+    reportFailures: () => {}, syncNow: vi.fn(), switchFormat: vi.fn(), bind: vi.fn(), unbind: vi.fn(), resume: vi.fn(), actionConfirm: vi.fn(), pauseSync: vi.fn(), resumeSync: vi.fn(),
     stopped: new Set<string>(),
     form: undefined as undefined | { onconnected: (result: unknown) => Promise<void> },
     failures: new Map<string, unknown>(), remedy: true,
@@ -48,7 +49,7 @@ vi.mock('qrcode', async importOriginal => {
     return { default: { ...actual.default, toDataURL: state.qrDataUrl } }
 })
 vi.mock('src/ts/alert', () => ({ alertConfirm: vi.fn(), alertNormal: vi.fn(), alertCheckboxConfirm: vi.fn(), alertActionConfirm: state.actionConfirm }))
-vi.mock('src/ts/storage/sync/external/lwwProduction', () => ({ requestExternalLwwNow: state.syncNow, switchExternalLwwLibraryFormat: state.switchFormat, isExternalLwwRunning: (id: string) => !state.stopped.has(id), supportsExternalLwwNewDevice: () => state.remedy, subscribeExternalLwwFailures(callback: (value: ReadonlyMap<string, unknown>) => void) { callback(new Map(state.failures)); return () => {} }, subscribeExternalLwwCatchUp(callback: (value: ReadonlySet<string>) => void) { callback(new Set()); return () => {} } }))
+vi.mock('src/ts/storage/sync/external/lwwProduction', () => ({ requestExternalLwwNow: state.syncNow, switchExternalLwwLibraryFormat: state.switchFormat, isExternalLwwRunning: (id: string) => !state.stopped.has(id), supportsExternalLwwNewDevice: () => state.remedy, subscribeExternalLwwFailures(callback: (value: ReadonlyMap<string, unknown>) => void) { state.reportFailures = () => callback(new Map(state.failures)); state.reportFailures(); return () => {} }, subscribeExternalLwwCatchUp(callback: (value: ReadonlySet<string>) => void) { callback(new Set()); return () => {} } }))
 vi.mock('src/ts/storage/sync/bindingRegistry', () => ({ bindSyncTarget: state.bind, unbindSyncTarget: state.unbind, resumeCurrentSyncBinding: state.resume, prepareBoundLibraryReplacement: state.prepareReplacement }))
 vi.mock('src/ts/storage/sync/syncPause', () => ({ pauseSync: state.pauseSync, resumeSync: state.resumeSync }) satisfies typeof import('src/ts/storage/sync/syncPause'))
 vi.mock('src/ts/storage/libraryCharacters', () => ({ hasLibraryCharacters: state.characters }))
@@ -1364,8 +1365,10 @@ describe('a sync library below this app data format', () => {
         expect(state.syncNow).not.toHaveBeenCalled()
         // A library already above this app is left to the sync attempt, which reports it.
         state.switchFormat.mockRejectedValueOnce({ kind: 'appUpdateRequired' })
+        state.syncNow.mockImplementationOnce(async () => { const failure = { kind: 'transient' }; leaveToSyncStatus(failure); throw failure })
         button(lww.formatSwitch)!.click(); await settle()
         expect(state.syncNow).toHaveBeenCalledExactlyOnceWith('connection-1')
+        expect(target.querySelector('[role="alert"]')).toBeNull()
     })
     it('offers no switch while a newer library stops sync', async () => {
         await open('appUpdateRequired')
@@ -1520,6 +1523,36 @@ describe('the sync switch', () => {
         expect(state.bind).not.toHaveBeenCalled()
         expect(toggle().checked).toBe(true)
         expect(target.querySelector('.card-status')?.textContent).toBe(strings.statusReady)
+    })
+
+    it.each(['runSync', 'resumeSync'] as const)('leaves a failure of %s to the card, and shows one the sync did not report until the next action', async action => {
+        state.binding = { target: { kind: 'external', connectionId: 'connection-1' } }
+        if (action === 'resumeSync') state.stopped.add('connection-1')
+        await show(selection('external', 'connection-1'))
+        const request = action === 'resumeSync' ? state.resumeSync : state.syncNow
+        const click = async () => { [...target.querySelectorAll('button')].find(item => item.textContent?.trim() === strings[action])!.click(); await settle() }
+        const alert = () => target.querySelector('.group-alert')?.textContent
+        const text = externalErrorMessage(strings, { kind: 'localFailure' })
+        const report = (failure?: unknown) => { if (failure) state.failures.set('connection-1', failure); else state.failures.clear(); state.reportFailures() }
+        const reported = () => { const failure = { kind: 'localFailure' }; leaveToSyncStatus(failure); report(failure); return failure }
+
+        request.mockImplementationOnce(async () => { throw reported() })
+        await click()
+        expect([alert(), target.textContent!.split(text).length - 1]).toEqual([undefined, 1])
+        report(); await settle()
+        expect(target.textContent).not.toContain(text)
+        // Sync works again before the request answers.
+        request.mockImplementationOnce(async () => { const failure = reported(); report(); throw failure })
+        await click()
+        expect(target.textContent).not.toContain(text)
+
+        request.mockRejectedValueOnce({ kind: 'localFailure' })
+        await click()
+        expect(alert()).toContain(text)
+        reported(); await settle(); report(); await settle()
+        expect(alert()).toContain(text)
+        await click()
+        expect(target.textContent).not.toContain(text)
     })
 
     it('pauses this sync target, keeps its switch on, and offers only resume until the pause clears', async () => {

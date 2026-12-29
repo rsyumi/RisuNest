@@ -1258,10 +1258,7 @@ impl PersistentStore {
         )?;
         if path.is_empty() { return Err(error("backup-device-path-unavailable")); }
         let mut barrier = crate::sqlite_open::open(&path)?;
-        let tx = barrier.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| match error {
-            rusqlite::Error::SqliteFailure(ref code, _) if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => StoreError::CommitBusy,
-            error => error.into(),
-        })?;
+        let tx = barrier.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| StoreError::from(error).or_busy())?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents i WHERE complete=0 AND NOT EXISTS(SELECT 1 FROM lww_intent_failures f WHERE f.request_id=i.request_id AND f.quarantined=1)) OR EXISTS(SELECT 1 FROM lww_receive WHERE finished=0 AND authority=(SELECT binding_authority FROM lww_clock WHERE singleton=1))", [], |row| row.get::<_,bool>(0))? {
             return Err(StoreError::CommitBusy);
         }
@@ -1769,7 +1766,7 @@ impl PersistentStore {
             match self.recover_intent(authority, &request_id, expected, &stamp, &body, &digest) {
                 Ok(()) => {}
                 // These pass on their own, so they do not count toward setting the intent aside.
-                Err(failure @ (StoreError::CommitBusy | StoreError::SnapshotReleased)) => {
+                Err(failure) if failure.is_busy() || matches!(failure, StoreError::SnapshotReleased) => {
                     if opening {
                         return Ok(false);
                     }
@@ -4454,7 +4451,8 @@ impl PersistentStore {
             let device = db
                 .path()
                 .is_some_and(|p| p.ends_with(device_store::DEVICE_DATABASE_FILE));
-            let tx = db.transaction()?;
+            // SQLite refuses the first write after a read at once when another connection wrote between.
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for entry in &page.entries {
                 if projection::is_device(&entry.key) == device {
                     enqueue_existing(&tx, &entry.key, header.binding_authority)?;

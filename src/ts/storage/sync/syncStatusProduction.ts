@@ -4,6 +4,7 @@ import { getExternalStorageBridge } from './external/bridge'
 import { externalJobIsPaused, externalRemedyConnection } from './external/connection'
 import { isExternalLwwRunning, requestExternalLwwNow, subscribeExternalLwwCatchUp, subscribeExternalLwwFailures } from './external/lwwProduction'
 import { externalProgressFor, externalSyncAttempt, subscribeExternalProgress, type ExternalOperationProgress } from './external/progress'
+import type { ExternalConnectionSummary } from './external/types'
 import { getServerSyncController, retryServerSync } from './serverSyncProduction'
 import { pauseSync, resumeSync } from './syncPause'
 import { installSyncStatus, type SyncStatusSource } from './syncStatus'
@@ -19,6 +20,11 @@ function externalSource(connectionId: string, emit: (value: SyncStatusSource | n
     let failure: unknown
     let catchingUp = false
     let last: ExternalSource | undefined
+    let connections: ExternalConnectionSummary[] = []
+    const remedyConnection = () => {
+        const remedy = externalRemedyConnection(failure, connectionId)
+        return remedy === connectionId ? undefined : connections.find(item => item.id === remedy)
+    }
     const read = (): void => {
         if (reading) { again = true; return }
         reading = true
@@ -28,17 +34,16 @@ function externalSource(connectionId: string, emit: (value: SyncStatusSource | n
                     again = false
                     const state = await getExternalStorageBridge().getState()
                     if (disposed) return
-                    const connection = state.connections.find(item => item.id === connectionId)
+                    connections = state.connections
+                    const connection = connections.find(item => item.id === connectionId)
                     if (!connection) { last = undefined; emit(null); continue }
                     const job = state.jobs.find(item => item.connectionId === connectionId && (item.state === 'uncertain' || externalJobIsPaused(item)))
                     const selected = state.selection.kind === 'external' && state.selection.connectionId === connectionId
                     // A stored pause shows as pausing while the adapter still holds the running binding.
                     const running = isExternalLwwRunning(connectionId)
                     const pause = selected && state.selection.paused ? running ? 'pausing' : 'paused' : undefined
-                    const remedy = externalRemedyConnection(failure, connectionId)
-                    const remedyConnection = remedy === connectionId ? undefined : state.connections.find(item => item.id === remedy)
                     last = {
-                        target: 'external', connection, job, operation, failure, remedyConnection, catchingUp, refresh: read,
+                        target: 'external', connection, job, operation, failure, remedyConnection: remedyConnection(), catchingUp, refresh: read,
                         syncStopped: connection.purpose === 'sync' && selected && !running, pause,
                         syncNow: () => requestExternalLwwNow(connectionId),
                         pauseSync: () => pauseSync({ kind: 'external', connectionId }),
@@ -71,6 +76,8 @@ function externalSource(connectionId: string, emit: (value: SyncStatusSource | n
         subscribeExternalLwwFailures(value => {
             if (value.get(connectionId) === failure) return
             failure = value.get(connectionId)
+            // The read can fail for the same reason as the sync.
+            if (last) { last = { ...last, failure, remedyConnection: remedyConnection() }; emit(last) }
             read()
         }),
         subscribeSyncReceiveCompleted(read),

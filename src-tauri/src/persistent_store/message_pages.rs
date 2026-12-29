@@ -12,7 +12,7 @@ use risunest_sync_wire::{
     stamp::DecimalU64,
     unit::UnitValue,
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 
 pub(super) const SCHEMA: &str = "
@@ -210,6 +210,10 @@ pub(super) fn put_object_reader(
     use std::io::{Read, Write};
     risunest_sync_wire::validate_hash(hash).map_err(codec_error)?;
     let length = i32::try_from(length).map_err(|_| codec_error("object-size-invalid"))?;
+    // A transaction of its own takes the writer lock before it reads. SQLite refuses the first
+    // write after a read at once, without the busy timeout, when another connection wrote between.
+    // `input` is a local body, so the lock never waits for a network.
+    let own = db.is_autocommit().then(|| Transaction::new_unchecked(db, TransactionBehavior::Immediate)).transpose()?;
     db.execute_batch("SAVEPOINT lww_object_stream")?;
     let result = (|| -> StoreResult<()> {
         let existing: Option<i64> = db.query_row(
@@ -256,7 +260,8 @@ pub(super) fn put_object_reader(
         db.execute_batch("ROLLBACK TO lww_object_stream")?;
     }
     db.execute_batch("RELEASE lww_object_stream")?;
-    result
+    result?;
+    Ok(own.map_or(Ok(()), Transaction::commit)?)
 }
 
 // Only successful hash verification certifies presence. Deleting an immutable
@@ -1903,6 +1908,37 @@ mod capture_work_tests {
         let other = risunest_sync_wire::hash(b"other");
         db.execute("INSERT INTO message_page_objects VALUES(?1, zeroblob(5))", [&other]).unwrap();
         assert_eq!(put_object(&db, &other, b"other").unwrap_err().to_string(), "message object identity collision");
+    }
+
+    #[test]
+    fn an_object_is_stored_while_another_connection_saves_between_its_read_and_its_write() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::persistent_store::PersistentStore::open(directory.path()).unwrap();
+        let other = crate::sqlite_open::open(&store.database_path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let save = |db: &Connection| db.execute("INSERT INTO app_kv(key,value) VALUES('synthetic-setting','1')", []);
+        let outcome = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let observed = outcome.clone();
+        // The insert is prepared after the lookup has read.
+        store.connection.authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(context.action, AuthAction::Insert { table_name: "message_page_objects" }) {
+                observed.lock().unwrap().get_or_insert_with(|| save(&other).map_err(|error| error.sqlite_error_code()));
+            }
+            Authorization::Allow
+        })).unwrap();
+        let body = b"synthetic object";
+        let hash = risunest_sync_wire::hash(body);
+        let stored = store.lww_put_object(&hash, body);
+        store.connection.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).unwrap();
+        assert!(outcome.lock().unwrap().is_some(), "the other connection did not save in between");
+        stored.unwrap();
+        assert!(verified_object_present(&store.connection, &hash).unwrap());
+        // Neither the object nor a refused one keeps the lock.
+        assert!(store.lww_put_object(&risunest_sync_wire::hash(b"other"), b"wrong").is_err());
+        let other = crate::sqlite_open::open(&store.database_path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        other.execute("INSERT INTO app_kv(key,value) VALUES('synthetic-later','1')", []).unwrap();
     }
 
     #[test]

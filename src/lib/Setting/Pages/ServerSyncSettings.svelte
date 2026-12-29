@@ -5,6 +5,7 @@
     import { alertActionConfirm, alertCheckboxConfirm, alertConfirm } from 'src/ts/alert'
     import { isTauri } from 'src/ts/platform'
     import { serverSyncErrorMessage, writerRecoveryCodes, usedRegistrationCodes } from 'src/ts/storage/sync/serverSyncErrorMessage'
+    import { isShownBySyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
     import { serverSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
@@ -117,8 +118,8 @@
         operating = true; failure = ''
         assetCleanupProgress.set(undefined); cleanupDetailsOpen = false
         // A failure the operation already explained stays over a later refresh error.
-        // A pause from elsewhere ends a sync running here, which the badge already shows.
-        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { if (!isSyncPaused(error)) failure ||= message(error) } finally { operating = false }
+        // A pause from elsewhere ends a sync running here, which the badge already shows. The status shows a failed sync.
+        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { if (!isSyncPaused(error) && !isShownBySyncStatus(error)) failure ||= message(error) } finally { operating = false }
     }
     async function cleanCopies() {
         try { return await evictLocalAssets() }

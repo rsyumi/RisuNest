@@ -548,7 +548,21 @@ mod binding_tests {
             inspection_id: Some(inspection), initial_publication: true,
         }).unwrap();
         let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
+        let (reached, other) = (std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), crate::sqlite_open::open(&store.database_path).unwrap());
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let observed = reached.clone();
+        // Another connection saves when the first write is prepared, which comes after the first read.
+        store.connection.authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+            use rusqlite::hooks::AuthAction;
+            if matches!(context.action, AuthAction::Insert { .. } | AuthAction::Update { .. } | AuthAction::Delete { .. }) &&
+                !observed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let _ = other.execute("INSERT INTO app_kv(key,value) VALUES('synthetic-setting','1')", []);
+            }
+            rusqlite::hooks::Authorization::Allow
+        })).unwrap();
         assert!(store.lww_finish_initial_publication(&header).unwrap());
+        assert!(reached.load(std::sync::atomic::Ordering::Acquire));
+        store.connection.authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>).unwrap();
         let queued = store.lww_read_outbox(bound.target_authority, 100).unwrap().entries;
         assert_eq!(queued.len(), units.len());
         for unit in units {

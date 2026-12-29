@@ -44,6 +44,30 @@ fn partial_switch(retain: bool) -> (tempfile::TempDir, PersistentStore, SwitchBi
 }
 
 #[test]
+fn a_change_that_another_writer_holds_up_is_not_set_aside_and_lets_the_store_open() {
+    fn written(store: &PersistentStore, device: bool) -> &Connection {
+        if device { store.device_store().unwrap().connection() } else { &store.connection }
+    }
+    for device in [false, true] {
+        let (dir, mut store) = store();
+        for own in [false, true] { written(&store, own).busy_timeout(std::time::Duration::ZERO).unwrap(); }
+        let writer = std::rc::Rc::new(PersistentStore::open(dir.path()).unwrap());
+        let locking = std::rc::Rc::clone(&writer);
+        BEFORE_HELD_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || written(&locking, device).execute_batch("BEGIN IMMEDIATE").unwrap())));
+        let change = WorkingSetCommit { expected_revision: store.revision().unwrap(),
+            unit_mutations: Some(vec![mutation(&["root", "language"], serde_json::json!("held-up"))]), ..Default::default() };
+        // The first save leaves its change unfinished. Each later one tries that change again first.
+        for _ in 0..5 { assert!(store.commit(&change).unwrap_err().is_busy()); }
+        assert!(store.lww_quarantined_intents().unwrap().is_empty(), "set aside");
+        assert_eq!(store.lww_recover_intents_at_open(), Ok(false));
+        written(&writer, device).execute_batch("ROLLBACK").unwrap();
+        assert_eq!(store.lww_recover_intents_at_open(), Ok(true));
+        assert_eq!(store.read_root(None).unwrap().value["language"], "held-up");
+        assert_eq!(store.device_store().unwrap().connection().query_row("SELECT count(*) FROM lww_intents WHERE complete=0", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+}
+
+#[test]
 fn quarantined_switch_reopens_and_completes_once_without_resetting_later_library_edits() {
     for retain in [false, true] {
         let (dir, mut store, request) = partial_switch(retain);

@@ -396,6 +396,19 @@ impl crate::native_log::CommandFailure for StoreError {
 }
 
 impl StoreError {
+    /// Whether another connection only held the store up, so the same work can succeed later. The text is the one
+    /// of SQLite for a lock that outlasted the wait of a statement. "database table is locked" is a conflict inside one
+    /// connection, which does not pass by itself.
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Self::CommitBusy)
+            || matches!(self, Self::Store { message } if message == "database is locked")
+    }
+
+    /// The one name of every busy store, for a caller that reports why it gave up.
+    pub(crate) fn or_busy(self) -> Self {
+        if self.is_busy() { Self::CommitBusy } else { self }
+    }
+
     fn disk_full(message: String) -> Self {
         Self::DiskFull { message, kind: "localStorageFull" }
     }
