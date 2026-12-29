@@ -1179,20 +1179,8 @@ html.risu-aurora .risu-chat-input-bar:focus-within {
   border-color: color-mix(in oklab, var(--risu-theme-textcolor) 28%, transparent);
 }
 
-/* The first shadow covers the messages that would show under the floating row and its corners */
 html.risu-aurora .risu-chat-input-bar.sticky {
   bottom: 0.75rem;
-  box-shadow: 0 0.75rem 0 0.375rem var(--aurora-surface), var(--aurora-shadow);
-}
-
-html.risu-aurora .risu-chat-input-bar.sticky::after {
-  content: "";
-  position: absolute;
-  top: calc(100% + 1px);
-  inset-inline: -1rem;
-  height: 1rem;
-  background-color: var(--aurora-surface);
-  pointer-events: none;
 }
 
 /* DefaultChatScreen sizes the textarea to its scrollHeight on every input */
