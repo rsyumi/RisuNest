@@ -35,7 +35,7 @@ vi.mock('src/ts/plugins/apiV3/v3.svelte', () => ({ fencePluginExecutionForAuthor
 vi.mock('../persistentRevisionEvents', () => ({ subscribeLocalPersistentRevision: () => () => {} }))
 vi.mock('../generatingConversationRegistry', () => ({ generatingConversations: { snapshot: () => [] } }))
 vi.mock('src/ts/alert', () => ({ alertConfirm: async () => false, alertActionConfirm: vi.fn(async () => true), alertCheckboxConfirm: vi.fn(async () => ({ confirmed: true, checked: false })) }))
-vi.mock('@lucide/svelte', () => ({ CheckIcon: () => {}, CloudDownloadIcon: () => {}, HardDriveIcon: () => {}, InfoIcon: () => {}, LoaderCircleIcon: () => {}, TriangleAlertIcon: () => {} }))
+vi.mock('@lucide/svelte', () => ({ CheckIcon: () => {}, ChevronRightIcon: () => {}, CloudDownloadIcon: () => {}, HardDriveIcon: () => {}, InfoIcon: () => {}, LoaderCircleIcon: () => {}, TriangleAlertIcon: () => {} }))
 vi.mock('./serverSyncRegistrationInbox', () => ({ serverRegistrationInbox: { changed: { subscribe: () => () => {} }, releaseConsumed() {}, take: () => undefined } }))
 vi.mock('./serverSyncQr', () => ({ canScanServerRegistration: false, createServerQrScanner: () => ({ cancel() {} }) }))
 vi.mock('./serverAssetResidency', async () => {
@@ -59,6 +59,7 @@ beforeEach(async () => {
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
     f.invoke.mockImplementation(async (command, args) => {
         if (command === 'pds_lww_binding_state') return structuredClone(f.binding)
+        if (command === 'external_storage_set_sync_paused') { f.binding = { ...f.binding, paused: args.request.paused }; return null }
         if (command === 'server_sync_status') return { configured: f.configured, writerId: 'writer', bindingAuthority: f.binding.targetAuthority, libraryId: 'library', deviceId: 'device' }
         if (command === 'server_sync_lww_activate' && f.activationError) throw f.activationError
         if (command === 'server_sync_lww_activate' && f.offline) throw { code: 'server-unreachable', status: 503, retryable: true }
@@ -404,21 +405,44 @@ async function readCode(deviceId: string, text = language) {
 
 describe('a failure outside the receives and sends', () => {
     const copy = language.risuNest.serverSync
-    const shown = () => [copy.errorHelp, copy.failed, copy.ready].filter(text => document.body.textContent!.includes(text))
+    const { pause, resume } = language.risuNest.syncStatus
+    const press = async (text: string) => { button(text)!.click(); for (let i = 0; i < 4; i++) await settle() }
+    const shown = () => [copy.errorHelp, copy.failed, copy.blocked, copy.ready].filter(text => document.body.textContent!.includes(text))
     const see = (value: string) => { Object.defineProperty(document, 'visibilityState', { value, configurable: true }); document.dispatchEvent(new Event('visibilitychange')) }
     beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); f.offline = false; see('visible') })
     afterEach(() => { vi.useRealTimers() })
-    it('shows a refused Sync now until a receive and a send have both worked again', async () => {
+    it.each([['Sync now', 'at once'], ['Resume', 'at once'], ['Sync now', 'late'], ['Resume', 'late']])('shows a refused %s until a receive and a send have both worked again (its background hold ends %s)', async (action, end) => {
         await production.installServerSyncProduction(); await settle(); await settings()
         expect(shown()).toEqual([copy.ready])
+        if (action === 'Resume') await press(pause)
+        let release = () => {}
+        if (end === 'late') {
+            const held = new Promise<void>(resolve => { release = resolve })
+            const { runWithMobileBackgroundTask } = await import('../../mobileBackgroundTask')
+            const run = vi.mocked(runWithMobileBackgroundTask).getMockImplementation()!
+            vi.mocked(runWithMobileBackgroundTask).mockImplementationOnce(async (...args) => { try { return await run(...args) } finally { await held } })
+        }
         f.repairError = { code: 'library-operation-busy', status: 409, retryable: true }
         f.pushError = { code: 'server-sync-busy', status: 409, retryable: true }
         f.invoke.mockClear()
-        button(copy.syncNow)!.click(); await settle(); await settle()
+        await press(action === 'Resume' ? resume : copy.syncNow)
         expect(commands()).toContain('server_sync_lww_ack')
         expect(shown()).toEqual([copy.errorHelp, copy.failed])
         f.pushError = undefined
-        await vi.advanceTimersByTimeAsync(1000); await settle()
+        // A resume had one send refused before its check, so the next send waits twice as long.
+        await vi.advanceTimersByTimeAsync(action === 'Resume' ? 2000 : 1000); await settle()
+        expect(shown()).toEqual([copy.ready])
+        release(); await settle(); await settle()
+        expect(shown()).toEqual([copy.ready])
+    })
+    it('shows a binding that could not resume only until a sync asked for elsewhere resumes it', async () => {
+        await production.installServerSyncProduction(); await settle(); await settings()
+        await press(pause)
+        f.activationError = { code: 'local-storage', retryable: true }
+        await press(resume)
+        expect(shown()).toEqual([copy.errorHelp, copy.blocked])
+        f.activationError = undefined
+        await production.retryServerSync(); await settle()
         expect(shown()).toEqual([copy.ready])
     })
     it('shows a failure to leave the screen only until sync works again', async () => {

@@ -16,6 +16,7 @@ import { syncStatus, type SyncStatusSource } from 'src/ts/storage/sync/syncStatu
 import type { ServerSyncView } from 'src/ts/storage/sync/syncStatusView'
 import type { ExternalConnectionSummary } from 'src/ts/storage/sync/external/types'
 import { SyncPausedError } from 'src/ts/storage/sync/bindingFlow'
+import { leaveToSyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
 import SyncStatusPanel from './SyncStatusPanel.svelte'
 
 let component: ReturnType<typeof mount> | undefined
@@ -81,22 +82,39 @@ it('lists server rows it knows and reads pending changes when an attempt ends, n
     expect(document.querySelector('[data-sync-status-panel]')).toBeNull()
 })
 
-it.each(['server', 'external'] as const)('shows a failed sync with %s only until a later sync clears it', async target => {
+it.each([['server', 'syncNow'], ['server', 'resumeSync'], ['external', 'syncNow'], ['external', 'resumeSync']] as const)('leaves a failure of %s %s to the status, and shows one the status did not take until the next action', async (target, action) => {
     const busy = { code: 'library-operation-busy', kind: 'localFailure' }
-    const actions = { syncNow: async () => { throw busy }, pauseSync: async () => {}, resumeSync: async () => {} }
+    let failure: unknown
+    const refuse = async () => { if (failure) throw failure }
+    const actions = { syncNow: refuse, pauseSync: async () => {}, resumeSync: refuse }
+    const stopped = action === 'resumeSync'
     const source = (failed: boolean): SyncStatusSource => target === 'server'
-        ? { ...actions, target, pendingChanges: async () => 0, view: { status: { configured: true, bound: true }, running: false, paused: false, error: failed ? busy.code : '' } as ServerSyncView }
-        : { ...actions, target, refresh() {}, syncStopped: false, failure: failed ? busy : undefined,
+        ? { ...actions, target, pendingChanges: async () => 0, view: { status: { configured: true, bound: true }, running: false, paused: stopped && !failed, error: failed ? busy.code : '' } as ServerSyncView }
+        : { ...actions, target, refresh() {}, syncStopped: stopped, failure: failed ? busy : undefined,
             connection: { id: 'webdav-1', purpose: 'sync', status: 'ready' } as Partial<ExternalConnectionSummary> as ExternalConnectionSummary }
     const help = target === 'server' ? language.risuNest.serverSync.errorHelp : externalErrorMessage(externalStorageStrings('en'), busy)
     const panel = () => document.querySelector('[data-sync-status-panel]')!
+    const click = async () => {
+        [...panel().querySelectorAll('button')].find(button => button.textContent?.trim() === (stopped ? language.risuNest.syncStatus.resume : language.risuNest.serverSync.syncNow))!.click()
+        await tick(); await vi.waitFor(() => expect(panel().querySelector('[aria-busy="true"]')).toBeNull())
+    }
     await open(source(false))
-    ;[...panel().querySelectorAll('button')].find(button => button.textContent?.trim() === language.risuNest.serverSync.syncNow)!.click()
-    // The status reports the failure a moment later.
-    await vi.waitFor(() => expect(panel().textContent).toContain(help))
+    // The status took this failure, and sync worked again before the action answered.
+    failure = { ...busy }; leaveToSyncStatus(failure)
+    await click()
+    expect(panel().textContent).not.toContain(help)
     syncStatus.set(source(true)); await tick()
     expect(panel().textContent).toContain(help)
-    syncStatus.set(source(false)); await tick(); await tick()
+    syncStatus.set(source(false)); await tick()
+    expect(panel().textContent).not.toContain(help)
+
+    failure = { ...busy }
+    await click()
+    expect(panel().textContent).toContain(help)
+    syncStatus.set(source(true)); await tick(); syncStatus.set(source(false)); await tick()
+    expect(panel().textContent).toContain(help)
+    failure = undefined
+    await click()
     expect(panel().textContent).not.toContain(help)
 })
 

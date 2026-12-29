@@ -5,6 +5,7 @@
     import { alertActionConfirm, alertCheckboxConfirm, alertConfirm } from 'src/ts/alert'
     import { isTauri } from 'src/ts/platform'
     import { serverSyncErrorMessage, writerRecoveryCodes, usedRegistrationCodes } from 'src/ts/storage/sync/serverSyncErrorMessage'
+    import { isShownBySyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
     import { serverSyncStatusView } from 'src/ts/storage/sync/syncStatusView'
     import { pauseSync, resumeSync } from 'src/ts/storage/sync/syncPause'
     import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
@@ -48,8 +49,6 @@
     let cleanupDetailsOpen = $state(false)
     let scanning = $state(false)
     let failure = $state('')
-    // The text of a failed Sync now that the status reports as well.
-    let syncFailure = ''
     let residency = $state<AssetResidencyStatus | undefined>()
     // Reading the breakdown can outlast an operation started meanwhile, so only the latest read is applied.
     let residencyRead = 0
@@ -116,18 +115,11 @@
     }
     async function run(operation: () => Promise<AssetResidencyStatus | void>) {
         if (busy) return
-        operating = true; failure = ''; syncFailure = ''
+        operating = true; failure = ''
         assetCleanupProgress.set(undefined); cleanupDetailsOpen = false
         // A failure the operation already explained stays over a later refresh error.
-        // A pause from elsewhere ends a sync running here, which the badge already shows.
-        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { if (!isSyncPaused(error)) failure ||= message(error) } finally { operating = false }
-    }
-    async function syncNow() {
-        try { await retryServerSync() }
-        catch (error) {
-            if (view.error && !isSyncPaused(error)) syncFailure = failure = message(error)
-            throw error
-        }
+        // A pause from elsewhere ends a sync running here, which the badge already shows. The status shows a failed sync.
+        try { const result = await operation(); if (mounted) await refresh(result) } catch (error) { if (!isSyncPaused(error) && !isShownBySyncStatus(error)) failure ||= message(error) } finally { operating = false }
     }
     async function cleanCopies() {
         try { return await evictLocalAssets() }
@@ -203,7 +195,7 @@
             try { await switchServerSyncLibraryFormat() } catch (error) {
                 if (!['app-update-required', 'sync-server-update-required'].includes(errorCode(error))) { failure = lww.formatSwitchFailed; throw error }
             }
-            await syncNow()
+            await retryServerSync()
         })
     }
     async function cleanCache() { if (await alertConfirm(copy.management.cleanConfirm)) await cleanupServerSyncCache() }
@@ -229,13 +221,7 @@
             if (wasCleaning && !active && !operating) void readResidency().catch(error => { failure ||= message(error) })
             wasCleaning = active
         })
-        dispose = controller.subscribe(value => {
-            view = value
-            // A later sync that clears the failure from the status ends it here too.
-            if (value.error || !syncFailure) return
-            if (failure === syncFailure) failure = ''
-            syncFailure = ''
-        })
+        dispose = controller.subscribe(value => { view = value })
         stopWatching = controller.watchProgress()
         inboxDispose = serverRegistrationInbox.changed.subscribe(() => { const pending = serverRegistrationInbox.take(); if (pending) replaceCandidate(pending) })
         void refresh().catch(error => { failure ||= message(error) })
@@ -278,7 +264,7 @@
                 {#if status.control === 'resume'}
                     <SettingButton onclick={() => void run(() => resumeSync(serverTarget))} disabled={busy}>{language.risuNest.syncStatus.resume}</SettingButton>
                 {:else if !view.bindingIncomplete}
-                    <SettingButton onclick={() => void run(syncNow)} disabled={busy || pausing}>{copy.syncNow}</SettingButton>
+                    <SettingButton onclick={() => void run(retryServerSync)} disabled={busy || pausing}>{copy.syncNow}</SettingButton>
                     {#if status.control}<SettingButton variant="secondary" onclick={() => void run(() => pauseSync(serverTarget))} busy={pausing} disabled={busy}>{language.risuNest.syncStatus.pause}</SettingButton>{/if}
                 {/if}
                 <SettingButton variant="danger" class="ml-auto" onclick={() => void run(disconnect)} busy={checkingFiles} disabled={busy || pausing}>{copy.disconnect}</SettingButton>

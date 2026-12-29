@@ -11,6 +11,7 @@
     import { isSyncPaused } from 'src/ts/storage/sync/bindingFlow'
     import { serverSyncErrorMessage } from 'src/ts/storage/sync/serverSyncErrorMessage'
     import { syncStatus } from 'src/ts/storage/sync/syncStatus'
+    import { isShownBySyncStatus } from 'src/ts/storage/sync/syncStatusFailure'
     import { externalRenewalTarget, syncStatusDisplay } from 'src/ts/storage/sync/syncStatusView'
     import { openExternalRenewal } from 'src/ts/setting/externalRenewalRequest'
     import { DBState, settingsOpen, SettingsMenuIndex, sideBarStore } from 'src/ts/stores.svelte'
@@ -29,8 +30,6 @@
     let pending = $state<number | undefined>()
     let running = $state<false | 'syncNow' | 'pauseSync' | 'resumeSync'>(false)
     let failure = $state('')
-    const reported = $derived($syncStatus?.target === 'server' ? $syncStatus.view.error : $syncStatus?.failure)
-    let failureReported = false
 
     function close() {
         syncStatusPanel.set(null)
@@ -60,12 +59,6 @@
             const source = get(syncStatus)
             if (source?.target === 'external') source.refresh()
         })
-    })
-    // A later sync that clears a failure from the status ends it here too.
-    $effect(() => {
-        if (!failure) failureReported = false
-        else if (reported) failureReported = true
-        else if (failureReported) failure = ''
     })
     // The panel belongs to the screen it opened on.
     $effect(() => {
@@ -108,8 +101,8 @@
         try {
             await source[action]()
         } catch (error) {
-            // A pause from elsewhere ends a sync running here, which the badge already shows.
-            if (!isSyncPaused(error)) failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
+            // A pause from elsewhere ends a sync running here, which the badge already shows. The status shows a failed sync.
+            if (!isSyncPaused(error) && !isShownBySyncStatus(error)) failure = source.target === 'server' ? serverSyncErrorMessage(error) : externalErrorMessage(strings, error)
         } finally {
             running = false
         }

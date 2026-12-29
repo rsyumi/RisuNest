@@ -11,6 +11,7 @@ import { beginDeferredMobileBackgroundTask, runWithDeferredMobileBackgroundTask,
 import { isBackgroundExpiryReason } from '../../iosNative'
 import { fencePluginExecutionForAuthorityReplacement, invalidatePluginCachesAfterAuthorityReplacement, restartPluginsAfterAuthorityReplacement } from 'src/ts/plugins/apiV3/v3.svelte'
 import { registerSyncBindingTransport, resumeCurrentSyncBinding } from './bindingRegistry'
+import { leaveToSyncStatus } from './syncStatusFailure'
 import { isSyncPaused, SyncPausedError, type SyncBindingTransport, type BindingContext, type BindingOutcome, type SyncBindingOptions, type StagedSyncTarget } from './bindingFlow'
 import { createNativeSyncBindingBridge, replaceNativeSyncBinding, replaceNativeSyncBindingAsNewDevice } from './bindingNative'
 import { createServerSyncScheduler, integrityCodes, isServerSyncUnavailable, serverSyncErrorCode } from './serverSyncScheduler'
@@ -430,7 +431,7 @@ const transientTransportFailure = (value: unknown) => {
 const settingsResolvedFailure = (value: unknown) => ['unauthorized', 'invalid-device-token', 'server-epoch-changed', 'device-credential-unavailable'].includes(serverSyncErrorCode(value))
 async function resumeCurrentServerBinding(state: BindingContext['state']): Promise<void> {
     try { await resumeCurrentSyncBinding(state.target) }
-    catch (value) { if (!isSyncPaused(value)) recordFailure(failures(value)[0]); await controller.ensureStatus(); throw value }
+    catch (value) { if (!isSyncPaused(value)) { recordFailure(failures(value)[0]); leaveToSyncStatus(value) } await controller.ensureStatus(); throw value }
 }
 /** Sends queued pages until none remain; without `drain` it stops when sync halts. */
 async function pushAvailable(captured: BindingContext, drain = false): Promise<void> {

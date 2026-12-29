@@ -1,3 +1,5 @@
+import { leaveToSyncStatus } from './syncStatusFailure'
+
 export interface ServerSyncSchedulerDependencies {
     push(): Promise<void>
     pull(completeAvailable?: boolean): Promise<void>
@@ -109,6 +111,7 @@ export function createServerSyncScheduler(dependencies: ServerSyncSchedulerDepen
     const blocks = (error: unknown) => (typeof error === 'object' && !!error && 'retryable' in error && error.retryable === false) || integrityCodes.includes(code(error))
     const fail = (error: unknown, lane?: Lane, epoch?: number) => {
         if (isCancellation(error)) return
+        leaveToSyncStatus(error)
         if (blocked && !clockCodes.includes(blockedCode) && !formatCodes.includes(blockedCode)) return
         // A check that cannot reach the server keeps the format stop it already reports.
         if (blocked && formatCodes.includes(blockedCode) && !blocks(error)) return

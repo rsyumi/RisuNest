@@ -30,6 +30,7 @@ import { BackgroundExecutionExpiredError } from '../../../iosNative'
 import { beginDeferredMobileBackgroundTask, runWithMobileBackgroundTask, type MobileBackgroundTask } from '../../../mobileBackgroundTask'
 import { installExternalLwwAdapters, isExternalLwwRunning, refreshExternalLwwAdapters, externalLwwExitDrain, requestExternalLwwNow, subscribeExternalLwwFailures, switchExternalLwwLibraryFormat } from './lwwProduction'
 import { externalProgressFor, subscribeExternalProgress, type ExternalOperationProgress } from './progress'
+import { isShownBySyncStatus } from '../syncStatusFailure'
 import { PAGE_HIDDEN_EVENT } from '../../../pageVisibility'
 const binding = { target: { kind: 'external' as const, connectionId: 'sync' }, targetAuthority: '4', selectionEpoch: 'selection', libraryId: 'library', progress: [] }
 const context = (): BindingContext => ({ state: binding, signal: new AbortController().signal })
@@ -167,6 +168,19 @@ describe('external sync asset downloads', () => {
         expect(fixture.download).toHaveBeenCalledTimes(2)
         expect(failures.has('sync')).toBe(false)
         unsubscribe()
+    })
+    it('leaves a failure to the status only where the status takes it', async () => {
+        const refused = { kind: 'localFailure' }, failed = { kind: 'transient' }
+        dispose = await installExternalLwwAdapters(state(), false); await settle()
+        fixture.resumeCurrent.mockRejectedValueOnce(refused)
+        await expect(requestExternalLwwNow('sync')).rejects.toBe(refused)
+        expect(isShownBySyncStatus(refused)).toBe(false)
+        fixture.invoke.mockImplementation(async command => {
+            if (command === 'external_lww_publish') throw failed
+            return command === 'external_lww_receive' ? null : undefined
+        })
+        await expect(requestExternalLwwNow('sync')).rejects.toBe(failed)
+        expect(isShownBySyncStatus(failed)).toBe(true)
     })
     it('respects a service retry deadline even when Sync Now is requested', async () => {
         fixture.download.mockRejectedValueOnce({ kind: 'rateLimited', retryAtMs: String(Date.now() + 120_000) })
@@ -487,6 +501,13 @@ describe('native external LWW adapter', () => {
         expect(checks()).toEqual([['external_lww_check_format', { request: expect.objectContaining({ connectionId: 'sync', bindingAuthority: '4' }) }]])
         expect(fixture.download).toHaveBeenCalledOnce()
         expect(failures.get('sync')).toEqual(stop)
+        // A check that cannot reach the storage keeps the stop, which stands for this failure too.
+        const unreachable = { kind: 'transient' }
+        const fallback = fixture.invoke.getMockImplementation()!
+        fixture.invoke.mockImplementation(async command => { if (command === 'external_lww_check_format') throw unreachable; return fallback(command) })
+        await expect(requestExternalLwwNow('sync')).rejects.toBe(unreachable)
+        expect([failures.get('sync'), isShownBySyncStatus(unreachable)]).toEqual([stop, true])
+        fixture.invoke.mockImplementation(fallback)
         await switchExternalLwwLibraryFormat('sync')
         expect(fixture.invoke).toHaveBeenCalledWith('external_lww_switch_format', { request: expect.objectContaining({ connectionId: 'sync', bindingAuthority: '4' }), progress: expect.anything() })
         fixture.invoke.mockClear()
