@@ -1171,6 +1171,11 @@ export function createPersistentDataRuntime(
             // generation's navigation gate if the removed conversation was still streaming.
             void Promise.resolve().then(() => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
+                // No chat can be opened until a replacement that waits behind this operation had its turn.
+                if (coordinator.hasDestructiveReplacementFence) {
+                    coordinator.afterReplacement(open)
+                    return
+                }
                 if (dependencies.state.canActivateWorkingSet?.() === false && dependencies.state.isConversationOperationActive?.() &&
                     dependencies.state.subscribeConversationOperationActive) {
                     deferredConversationOpen = open
@@ -1274,7 +1279,7 @@ export function createPersistentDataRuntime(
             return kind !== 'conversation' || owner !== window.characterId || id !== window.conversationId
         }) : result.affectedKeys
         const applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, keys, dependencies.state.captureCharacterIndex?.(), localIntent, () => {
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
             if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
             dependencies.state.beforeCapture?.()
             rootBefore = rootFields.map(rootValue)
@@ -1379,9 +1384,9 @@ export function createPersistentDataRuntime(
                 throw error
             }
             fenceReceivedPluginStorage(result.pluginStorageChangedKeys ?? result.affectedKeys)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
             await projectReceivedUnits(result, baseline)
-            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            coordinator.assertQueuedMutationAllowed(authorityEpoch)
         })
     }
     const readSelectionElsewhere = async (reader: ScopedRevisionReader): Promise<SelectionElsewhere> => {

@@ -995,6 +995,7 @@ export class SaveCoordinator {
     /** Whether the working set holds a change that a fence refused to count. */
     private changedDuringFence = false
     private publishAfterFenceRelease = false
+    private readonly afterFenceRelease: (() => void)[] = []
     private pendingByteCount = 0
     private debounceHandle: unknown
     private readonly operationMutex = new Mutex()
@@ -3295,6 +3296,12 @@ export class SaveCoordinator {
         this.endDestructiveReplacementFence()
     }
 
+    /** Runs `resume` once no replacement is under way and the working set needs no refresh. */
+    afterReplacement(resume: () => void): void {
+        if (this.destructiveReplacementFence || this.committedRefreshRevision !== null) this.afterFenceRelease.push(resume)
+        else resume()
+    }
+
     /** Starts again what waited for the fence, unless the working set has to be refreshed first. */
     private endDestructiveReplacementFence(): void {
         this.destructiveReplacementFence = null
@@ -3313,6 +3320,7 @@ export class SaveCoordinator {
             this.flushAfterFenceRelease = false
             this.armDebounce()
         }
+        for (const resume of this.afterFenceRelease.splice(0)) resume()
     }
 
     materializePersistentDatabaseSnapshotWithRevision(
@@ -6629,7 +6637,8 @@ export class SaveCoordinator {
         }
     }
 
-    private assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
+    /** For work that has its turn in the save queue. A replacement that only waits for its own turn does not stop it. */
+    assertQueuedMutationAllowed(expectedAuthorityEpoch: number): void {
         this.assertSelectedConversationTransitionInactive()
         if (
             this.committedRefreshRevision !== null ||
