@@ -1083,6 +1083,22 @@
                 performance.now() - Math.max(userScrollIntentAt, readerScrollAt) > READER_SCROLL_REST_MS)
     }
 
+    /**
+     * Whether a list that follows its end was moved by somebody. Besides input and an explicit jump only a move that no
+     * height explains tells that: the search of the browser, a screen reader or a plugin.
+     */
+    function isMovedFromEnd(): boolean {
+        const moved = -scrollPosition()
+        if (moved === 0 || isOpening() || scrollContainer?.clientWidth !== containerWidth) return false
+        return mousePulls || moved > heightMove()
+    }
+
+    /** Transfers the initial positioning to a history anchor. A commit can come before the event of the move. */
+    function leaveEndWhenMoved(): void {
+        // A smooth scroll starts with less than a pixel, and would end if the list went back.
+        if (initialLatestFollow && scrollPosition() < -1 && isMovedFromEnd()) initialLatestFollow = false
+    }
+
     /** Whether somebody scrolled, also when the event is still to come. While iOS holds a place only input counts. */
     function isScrolled(): boolean {
         return !(heldPlace && holdsPlaces) && scrollPosition() !== lastScrollTop && !isTooShort() && !isMovedByHeight()
@@ -1348,6 +1364,7 @@
         const newLastMessage = newLastMessageIn(sourceSnapshot)
         syncIdentityRegistration(scope, reloadPointerMap)
         const keySource = viewportKeySource(scope, sourceSnapshot)
+        leaveEndWhenMoved()
         if (options.jumpTarget !== undefined) initialLatestFollow = false
         else if (initialLatestFollow && !isOpening() &&
             (newLastMessage || (initialLatestMessageCount !== null && messageCount !== initialLatestMessageCount))) {
@@ -2019,6 +2036,7 @@
             if (heldPlace) holdLonger()
             else if (unsettledAt === positionGeneration) settlesAt = performance.now() + PLACE_HOLD_MS
         }
+        leaveEndWhenMoved()
         // Above the end, and for a row without a reservation, only the noted place tells where the rows were before one of them grew.
         const anchor = initialLatestFollow || currentPendingJump() ? null : isReserved && scrollPosition() > -1 ? settledAnchor() : readingAnchor()
         const containerRect = scrollContainer?.getBoundingClientRect()
@@ -3207,6 +3225,7 @@
 
     function refreshViewportHeights(): void {
         if (!viewportResult || !chatBody) return
+        leaveEndWhenMoved()
         // A height can move the view without a scroll. The rows are those of the place that is shown then.
         const anchor = initialLatestFollow ? null : settledAnchor()
         if (anchor) {
@@ -3467,16 +3486,11 @@
         }
         releasePlace()
         if (!scrollContainer || suppressScroll || finishViewportLayoutChange || !viewportResult) return
-        // Layout and browser scroll anchoring also emit scroll events. Only input, an explicit jump or
-        // a move that no height explains transfers initial positioning to a history anchor: the search
-        // of the browser, its middle button, a selection drawn upwards, a screen reader or a plugin.
+        // Layout and browser scroll anchoring also emit scroll events.
         if (initialLatestFollow) {
-            const moved = -scrollPosition()
-            const isBrowser = isOpening() || scrollContainer.clientWidth !== containerWidth || (!mousePulls && moved <= heightMove())
-            if (isBrowser) keepInitialLatestPosition()
-            // A smooth scroll starts with less than a pixel, and would end if the list went back.
-            if (isBrowser || moved <= 1) return
-            initialLatestFollow = false
+            if (!isMovedFromEnd()) keepInitialLatestPosition()
+            leaveEndWhenMoved()
+            if (initialLatestFollow) return
         }
         if (currentPendingJump()) return
         const currentTop = scrollPosition()

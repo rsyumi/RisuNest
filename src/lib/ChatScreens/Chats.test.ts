@@ -3432,6 +3432,26 @@ describe('Chats imperative mount lifecycle', () => {
             expect(scrollParent.scrollTop).toBe(top)
         })
 
+        test.each([{ from: 'somebody', by: -700, top: -700 }, { from: 'the browser', by: -60, top: 0 }])('is $top at the end of the chat when $from moved the list and a message is replaced before its event', async ({ by, top }) => {
+            const { scrollParent, settle, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
+            await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
+            chatMountProbe.holdDisplay = false
+            await (mounted as HarnessInstance).jumpToBottom()
+            let height = 20_000
+            Object.defineProperty(scrollParent, 'scrollHeight', { get: () => height })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            await nextFrame()
+            const now = performance.now.bind(performance)
+            vi.spyOn(performance, 'now').mockImplementation(() => now() + 1_000)
+            height += 60
+            scrollParent.scrollTop = by
+            await commit(messages => { messages[198] = makeMessage(198, { chatId: 'another' }) })
+            scrollParent.dispatchEvent(new Event('scroll'))
+            await nextFrame()
+            expect(scrollParent.scrollTop).toBe(top)
+        })
+
         test('is the end of the chat again a second after another last message', async () => {
             const { scrollParent, settle, scroll, grow, commit } = await reopen({ os: 'windows', at: 195, place: 0, saved: true })
             await settle(() => true, () => !target.querySelector('[data-chat-height-pending]'))
