@@ -584,7 +584,12 @@ export function externalLwwExitDrain(connectionId: string, selectionEpoch: strin
                 return { kind: 'complete' }
             } catch (error) { return { kind: 'blocked', reason: (error as { kind?: string })?.kind ?? 'sync-unavailable' } }
         },
-        async cancel() { adapter.generation++; adapter.scheduler.stop(); const hydration = adapter.stopHydration(); await invoke('external_lww_fence', { connectionId, newDevice: false }); await Promise.all([adapter.scheduler.settled(), hydration]) },
+        async cancel(reason) {
+            adapter.generation++; adapter.scheduler.stop(); const hydration = adapter.stopHydration()
+            // The app ends now. The next start asks about a sent segment without an answer, as after a kill.
+            if (reason === 'exit-unsynced') { await invoke('external_lww_cancel', { connectionId }); return }
+            await invoke('external_lww_fence', { connectionId, newDevice: false }); await Promise.all([adapter.scheduler.settled(), hydration])
+        },
         resumeAfterExitCancel: () => holdThroughDeparture(async () => {
             const generation = ++adapter.generation
             await adapter.scheduler.settled()
