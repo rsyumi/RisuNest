@@ -60,6 +60,13 @@
   });
 </script>
 
+{#snippet placeholder()}
+  <div class="bg-skin-border sidebar-avatar bg-top"
+    style:width={size + "px"} style:height={size + "px"} style:minWidth={size + "px"}
+    class:rounded-md={!rounded} class:rounded-full={rounded}
+  ></div>
+{/snippet}
+
 <span class="flex shrink-0 items-center justify-center avatar"
       bind:this={avatarElement}
       oncontextmenu={oncontextmenu}
@@ -77,13 +84,10 @@
 >
   {#if folder}
     <FolderBadge class="sidebar-avatar" appearance={folder} image={imageReference} size={Number(size)} round={rounded} {open} />
+  {:else if !resolvedSrc}
+    <!-- An await block would keep the mount batch, including the old chat list, until this avatar comes into view. -->
+    {@render placeholder()}
   {:else}
-    {#snippet placeholder()}
-      <div class="bg-skin-border sidebar-avatar bg-top"
-        style:width={size + "px"} style:height={size + "px"} style:minWidth={size + "px"}
-        class:rounded-md={!rounded} class:rounded-full={rounded}
-      ></div>
-    {/snippet}
     {#await resolvedSrc}
       {@render placeholder()}
     {:then img}

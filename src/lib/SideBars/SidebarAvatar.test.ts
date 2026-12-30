@@ -172,6 +172,7 @@ describe('SidebarAvatar lazy sources', () => {
 
         const first = targets[0].querySelector('[data-char-id="character-0"]')!
         const last = targets[99].querySelector('[data-char-id="character-99"]')!
+        expect(first.querySelector('.sidebar-avatar')).not.toBeNull()
         TestIntersectionObserver.instances[0].setVisible(first, last)
         await tick()
 
