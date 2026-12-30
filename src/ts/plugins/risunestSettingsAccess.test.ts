@@ -342,6 +342,18 @@ describe('settings by key', { timeout: 60_000 }, () => {
         await expect(settings.readSettings(['loreBook', 1])).rejects.toThrow(TypeError)
     })
 
+    it('saves module groups and display order without reordering the modules that run', async () => {
+        const { settings, stored, live } = await openSettings('settings-module-order')
+        const modules = ['a', 'b'].map(id => ({ id, name: id, description: '', folderId: 'g' }))
+        live().modules = modules
+        const values = { moduleFolders: [{ id: 'g', name: 'Group' }], moduleDisplayOrder: ['b', 'a'] }
+
+        await expect(settings.writeSettings(values)).resolves.toEqual({ status: 'applied' })
+        expect(await stored()).toMatchObject({ ...values, modules })
+        expect(live().modules).toEqual(modules)
+        await expect(settings.readSettings(Object.keys(values))).resolves.toEqual({ values, unavailable: [] })
+    })
+
     it('replaces a whole value in one commit that the app shows, keeping every other value', async () => {
         const { settings, stored, live } = await openSettings('settings-write')
         // An app edit not yet saved when the plugin writes.
