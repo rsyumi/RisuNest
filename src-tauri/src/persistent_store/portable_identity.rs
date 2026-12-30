@@ -77,6 +77,7 @@ impl IdentityRemap {
         self.field(value, "selectedPersona", "persona");
         self.field(value, "appearancePresetId", "appearance-preset");
         self.list(value, "enabledModules", "modules");
+        self.list(value, "moduleDisplayOrder", "modules");
         self.models(value);
         if let Some(order) = value.get_mut("characterOrder") {
             self.order(order, "character", None);
@@ -543,6 +544,7 @@ const ROOT_REMAPPED: &[&str] = &[
     "selectedPersona",
     "appearancePresetId",
     "enabledModules",
+    "moduleDisplayOrder",
     "aiModel",
     "subModel",
     "seperateModels",
@@ -668,7 +670,7 @@ mod tests {
     }
     fn stage(store: &mut PersistentStore) -> String {
         let id = store.replace_begin().unwrap().staging_id;
-        store.replace_put_root(&id,&json!({"botPresetsId":"preset","selectedPersona":"persona","appearancePresetId":"appearance-preset","personas":[{"id":"persona"}],"appearancePresets":[{"id":"appearance-preset","name":"Alpha","customCSS":".a {}"}],"modules":[{"id":"module"}],"enabledModules":["module"],"loadouts":[{"id":"loadout","characterIds":["char"],"modules":["module"],"personaId":"persona","presetName":"kept upstream name"}],"customModels":[{"id":"model"}],"characterOrder":[{"name":"folder","data":["char"]}]})).unwrap();
+        store.replace_put_root(&id,&json!({"botPresetsId":"preset","selectedPersona":"persona","appearancePresetId":"appearance-preset","personas":[{"id":"persona"}],"appearancePresets":[{"id":"appearance-preset","name":"Alpha","customCSS":".a {}"}],"modules":[{"id":"kept"},{"id":"module"}],"enabledModules":["kept","module"],"moduleDisplayOrder":["module","kept"],"loadouts":[{"id":"loadout","characterIds":["char"],"modules":["module"],"personaId":"persona","presetName":"kept upstream name"}],"customModels":[{"id":"model"}],"characterOrder":[{"name":"folder","data":["char"]}]})).unwrap();
         store
             .replace_put_presets(
                 &id,
@@ -756,7 +758,11 @@ mod tests {
         assert_eq!(db["loadouts"][0]["characterIds"][0], id);
         assert_eq!(db["characterOrder"][0]["data"][0], id);
         assert_eq!(db["loadouts"][0]["presetName"], "kept upstream name");
-        assert_eq!(db["enabledModules"][0], db["modules"][0]["id"]);
+        assert_eq!(db["modules"][0]["id"], "kept");
+        let restored = db["modules"][1]["id"].as_str().unwrap();
+        assert_ne!(restored, "module");
+        assert_eq!(db["enabledModules"], json!(["kept", restored]));
+        assert_eq!(db["moduleDisplayOrder"], json!([restored, "kept"]));
         assert_eq!(db["botPresetsId"], db["botPresets"][0]["id"]);
         assert_ne!(db["appearancePresetId"], "appearance-preset");
         assert_eq!(db["appearancePresetId"], db["appearancePresets"][0]["id"]);
@@ -784,8 +790,11 @@ mod tests {
         let initial = stage(&mut store);
         store.replace_commit(&initial, None).unwrap();
         retire(&mut store, &["exists", "character", "char"]);
+        retire(&mut store, &["exists", "modules", "module"]);
         let incoming = stage(&mut store);
+        let display = key(&["root", "moduleDisplayOrder"]);
         let source = BTreeMap::from([
+            (display.clone(), UnitValue::inline(br#"["module","kept"]"#).unwrap()),
             (
                 key(&["exists", "character", "char"]),
                 UnitValue::inline(br#"{"type":"character"}"#).unwrap(),
@@ -807,6 +816,13 @@ mod tests {
         assert_eq!(store.remap_retired_staging(&incoming, true).unwrap(), Some(REMAPPED_SOURCE));
         let first = remapped(&store);
         let projection = store.materialize_staging(&incoming).unwrap();
+        let restored = projection["modules"][1]["id"].as_str().unwrap();
+        assert_ne!(restored, "module");
+        let (_, value) = first.iter().find(|(key, _)| key == &display).unwrap();
+        assert_eq!(
+            super::super::lww::json_value_resolved(&store.connection, value).unwrap(),
+            Some(json!([restored, "kept"]))
+        );
         assert_eq!(store.remap_retired_staging(&incoming, true).unwrap(), Some(REMAPPED_SOURCE));
         assert_eq!(first.len(), source.len());
         assert_ne!(first.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(), source.keys().cloned().collect::<Vec<_>>());
