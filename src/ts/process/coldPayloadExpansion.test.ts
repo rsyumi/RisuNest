@@ -22,6 +22,7 @@ describe('expandColdPayloads', () => {
                     type: 'character',
                     chaId: 'cha-1',
                     name: 'Stub',
+                    trashTime: 1234,
                     chats: [placeholderChat('chat-key')],
                     coldstorage: 'character-key',
                     coldStoragedChats: ['chat-key'],
@@ -46,6 +47,7 @@ describe('expandColdPayloads', () => {
         const result = await expandColdPayloads(db, read)
 
         expect(db.characters[0].name).toBe('Restored')
+        expect(db.characters[0].trashTime).toBe(1234)
         expect(db.characters[0].chats[0].message[0].data).toBe('body')
         expect(db.characters[0].coldstorage).toBeUndefined()
         expect(db.characters[0].coldStoragedChats).toBeUndefined()

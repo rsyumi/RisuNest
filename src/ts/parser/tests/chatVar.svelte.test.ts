@@ -135,6 +135,26 @@ test('returns "null" for undefined variables', () => {
   )
 })
 
+test('defaults only unset switches and selects to zero and follows definition changes', () => {
+  const db = DBState.db
+  db.customPromptTemplateToggle = 'flag=Flag\nmode=Mode=select=A,B,C\ntitle=Title=text\nbody=Body=textarea'
+  try {
+    expect(['flag', 'mode', 'title', 'body', 'unknown'].map(key => getGlobalChatVar('toggle_' + key)))
+      .toEqual(['0', '0', 'null', 'null', 'null'])
+    expect(db.globalChatVariables).toEqual({})
+    db.globalChatVariables.toggle_flag = '1'
+    db.globalChatVariables.toggle_mode = '2'
+    expect(getGlobalChatVar('toggle_flag')).toBe('1')
+    expect(getGlobalChatVar('toggle_mode')).toBe('2')
+    db.customPromptTemplateToggle = 'body=Body'
+    expect(getGlobalChatVar('toggle_body')).toBe('0')
+    db.customPromptTemplateToggle = 'body=Body=text'
+    expect(getGlobalChatVar('toggle_body')).toBe('null')
+  } finally {
+    db.customPromptTemplateToggle = ''
+  }
+})
+
 test('reads defaults without mutating a fresh reactive conversation', () => {
   const chat = $state({ id: 'synthetic-chat' } as Chat)
   const database = {

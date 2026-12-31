@@ -51,6 +51,7 @@ async function runExclusive<T>(signal: AbortSignal | undefined, action: () => Pr
 export interface RegexExecutorOptions {
     // Only callers whose parse callback is identity on CBS-free text may opt in.
     skipPlainCbs?: boolean
+    multiPassCbs?: boolean
     displayCbs?: { project(keys: readonly string[]): DisplayCbsContext | undefined, record(reads: readonly string[]): void }
     signal?: AbortSignal
     scope?: RegexTimeoutScope
@@ -227,7 +228,8 @@ export class RegexExecutor {
                             cbsContext = compiledCbs && this.options.skipPlainCbs && plan.displayCbs
                                 ? this.options.displayCbs?.project(plan.displayCbs.keys) : undefined
                             return this.client.execute(plan, data, {
-                                timeoutMs, signal: this.options.signal, continuation: { start: index, end, skipPlainCbs },
+                                timeoutMs, signal: this.options.signal,
+                                continuation: { start: index, end, skipPlainCbs, multiPassCbs: this.options.multiPassCbs },
                                 ...(cbsContext ? { cbsContext } : {}),
                             })
                         }, () => ({ data, errors: [], nextIndex: index, steps: [] }))

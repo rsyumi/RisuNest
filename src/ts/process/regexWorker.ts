@@ -127,13 +127,15 @@ export function createRegexWorkerMessageHandler(
                 const matched = !entry.conditional || entry.regex.test(data)
                 entry.regex.lastIndex = 0
                 const replaced = matched ? data.replace(entry.regex, entry.replacement) : data
+                if (request.continuation?.multiPassCbs && replaced === data) continue
                 if (request.continuation && request.cbsContext && displayCbs) {
                     if (entry.conditional && !matched) {
                         data = replaced
                         continue
                     }
                     const parsed = displayCbs.evaluate(replaced, request.cbsContext)
-                    if (parsed) {
+                    // Return the original replacement to the host when it needs another pass.
+                    if (parsed && !(request.continuation.multiPassCbs && hasCbsSyntax(parsed.data))) {
                         data = parsed.data
                         for (const key of parsed.reads) cbsReads.add(key)
                         continue

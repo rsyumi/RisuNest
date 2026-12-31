@@ -1,6 +1,7 @@
 import { get } from "svelte/store";
 import { planChatParserHistory } from '../chatParserHistory';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
+import { hasCbsSyntax } from '../parser/cbsSyntax';
 import { Mutex } from '../mutex';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { type Chat, type character, type customscript, type Database, type loreBook, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
@@ -211,6 +212,8 @@ function getScriptCache(hash:string){
 export function resetScriptCache(){
     processScriptCache = createScriptCache()
 }
+
+const MAX_SCRIPT_CBS_PASSES = 5
 
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'previouscharchat', 'lastcharmessage', 'previoususerchat', 'lastusermessage',
@@ -886,6 +889,16 @@ async function applyScriptRegex(
                 }
                 : undefined,
         }))
+    const parseScriptCbs = async (value: string, initial = false) => {
+        for (let pass = 0; pass < MAX_SCRIPT_CBS_PASSES; pass++) {
+            if (prepareHistory && (!initial || pass > 0)) await prepareFor(value)
+            const next = parseCbs(value)
+            preparedHistory?.assertComplete()
+            if (next === value || !hasCbsSyntax(next)) return next
+            value = next
+        }
+        return value
+    }
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     let pendingEmotions: [string, string, number][] | undefined
@@ -935,7 +948,10 @@ async function applyScriptRegex(
     if (prepareHistory) await prepareFor([data,
         ...scripts.filter((script) => script.type === mode && script.flag?.includes('<cbs>')).map((script) => script.in),
     ].join('\n'))
-    data = parseCbs(data)
+    // Nested CBS can require different rows. Keep the initial projection for the rule patterns.
+    const patternHistory = preparedHistory
+    data = await parseScriptCbs(data, true)
+    preparedHistory = patternHistory
     const hash = useResultCache
         ? generateScriptCacheKey(scripts, data, mode, chatID, cbsConditions, parseCbs)
         : undefined
@@ -960,13 +976,12 @@ async function applyScriptRegex(
     // Asset names can be matched without any rule, except in a chat opened without the Modify Display step.
     if(scripts.length === 0 && (displayRecovery || !dynamicAssets)) return finish({data, emoChanged}, hash)
 
-    const parse = parseCbs
-    const parseReplacement = (value: string) => {
-        if (prepareHistory) return prepareFor(value).then(() => { data = parse(value) })
-        data = parse(value)
+    const parseReplacement = async (value: string) => {
+        if (value !== data) data = await parseScriptCbs(value)
     }
 
     const executor = new RegexExecutor({
+        multiPassCbs: true,
         skipPlainCbs: !prepareHistory,
         displayCbs: mode === 'editdisplay' && !prepareHistory ? {
             project: (keys) => recordChatVariableReads({ note() {}, markUntracked() {} }, () =>
@@ -996,7 +1011,7 @@ async function applyScriptRegex(
         if (entry.dynamicPattern) {
             // The key holds what the pattern reads.
             const read = readsVariables
-            pattern = parse(pattern)
+            pattern = parseCbs(pattern)
             readsVariables = read
         }
         const key = regexRuleKey(entry)
@@ -1004,6 +1019,7 @@ async function applyScriptRegex(
             executor.scriptOperation({ kind, input, pattern, flags: flag, replacement }, key)
 
             if(outScript.startsWith('@@') || entry.actions.length > 0){
+                const before = data
                 if(await regex('test')){
                     if(outScript.startsWith('@@emo ')){
                         const emoName = script.out.substring(6).trim()
@@ -1110,6 +1126,7 @@ async function applyScriptRegex(
                         }
 
                         const r = await regex('match', lastChat)
+                        if(!r) return
                         if(!v){
                             data = data + r[0]
                         }
@@ -1129,9 +1146,10 @@ async function applyScriptRegex(
                                     break
                             }
 
-                        }                        
+                        }
                     }
                 }
+                if (data !== before) data = await parseScriptCbs(data)
             }
             else{
                 return parseReplacement(await regex('replace', data, outScript))

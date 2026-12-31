@@ -2,7 +2,7 @@
   "version": 1,
   "target": "risuai",
   "reference": {
-    "revision": "ced3a409ff0082bf0ea83772cac51af48c182f48",
+    "revision": "b0e9824320ffcb3c2c614206b246b1dd38b40193",
     "files": {
       "src/lib/Others/HypaV3Modal/types.ts": "da5150348b4008ff3ce02d3f36616fb5d9fe15b790835509ccaafa9f2c61a825",
       "src/ts/bootstrap.ts": "e091a2b60c651af195df9d3889872a17e9988f068f2e9684d9565a8562f4e59f",
@@ -23,7 +23,7 @@
       "src/ts/process/prompt.ts": "40e939fe61f515f53aa0b060c6693578dd3a59e556e016344db5f0750a9bbe3c",
       "src/ts/process/transformers.ts": "c40d093fc79f51e305ba494fb2608d69deb7c6be14c0873b0ddb382b1f4a8592",
       "src/ts/process/triggers.ts": "8bdeeb2d5ea59d481994e3a206b9d3d403966c6b83b6d69ea4db69996acaff68",
-      "src/ts/storage/database.svelte.ts": "24a0e1c03a47efb5d1555aff8572d629fb6ad87d2a55381ea3f7c024dfac0ebe",
+      "src/ts/storage/database.svelte.ts": "0ab713377d2c702380f99507365b89e596bebdbcb0410061f2a0305b0b5acc32",
       "src/ts/storage/risuSave.ts": "d74e5d2bc5465358ee5991c2c3c0cf2ad8bb45212bfd14baec2d16721e80919e",
       "src/ts/translator/presets.ts": "a7a9c7a55f1f171f2451b5a0e2be05424b50b698b62e1e6f0a6c743cc0132c1d"
     }

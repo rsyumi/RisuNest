@@ -6,7 +6,7 @@ runs:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
         repository: kwaroran/Risuai
-        ref: ced3a409ff0082bf0ea83772cac51af48c182f48
+        ref: b0e9824320ffcb3c2c614206b246b1dd38b40193
         path: .tmp/test-references/risuai
         persist-credentials: false
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

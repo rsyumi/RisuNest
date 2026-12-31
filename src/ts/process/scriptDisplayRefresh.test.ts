@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Chat, Database, character, customscript } from '../storage/database.svelte'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import { createCbsHistoryAccess } from '../cbsHistoryAccess'
+import { InMemoryWorker } from '../../../tests/support/regexWorker'
+import * as regexWorkerClient from './regexWorkerClient'
 
 vi.mock('../platform', () => ({ isTauri: false, isNodeServer: false }))
 
@@ -216,6 +218,41 @@ test('refreshes only the rows whose display read a changed chat variable', async
     rendered[2].row.dispose()
     expect((await renderRow(char, chat, 2)).data).toBe('turn 2 <b>HP 10</b>')
     expect(await refreshedRows({ keys: ['hp'] })).toEqual([2])
+})
+
+test.each([false, true])('resolves nested CBS before the next rule, with worker %s', async (regexWorker) => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'value', out: '{{getvar::nested}}' },
+        { ...statusPanel, in: '10', out: 'done' },
+    ])
+    chat.scriptstate.$nested = '{{getvar::hp}}'
+    const client = new regexWorkerClient.RegexWorkerClient(() => new InMemoryWorker())
+    const worker = vi.spyOn(regexWorkerClient, 'getSharedRegexWorkerClient').mockReturnValue(client)
+    try {
+        const result = await processScriptFull(char, 'value', 'editdisplay', 0, {}, { regexWorker })
+        expect(result.data).toBe('done')
+    } finally {
+        worker.mockRestore()
+    }
+})
+
+test('limits expanding CBS to five passes and skips unchanged rules', async () => {
+    const { char, chat } = installConversation([
+        { ...statusPanel, in: 'absent', out: 'unused' },
+        { ...statusPanel, in: 'loop', out: 'loop' },
+    ])
+    chat.scriptstate.$loop = '{{getvar::loop}}!'
+    const result = await processScriptFull(char, '{{getvar::loop}}', 'editdisplay', 0, {}, { regexWorker: false })
+    expect(result.data).toBe('{{getvar::loop}}!!!!!')
+})
+
+test('evaluates CBS added by both move actions', async () => {
+    const { char } = installConversation([
+        { ...statusPanel, in: 'foo', out: '@@move_top {{getvar::hp}} $&' },
+        { ...statusPanel, in: 'bar', out: '{{getvar::hp}} $&', flag: 'g<move_bottom>' },
+    ])
+    const result = await processScriptFull(char, 'foo bar', 'editdisplay', 0, {}, { regexWorker: false })
+    expect(result.data).toBe('10 foo\n \n10 bar')
 })
 
 test('coalesces Worker transport tasks until a script boundary without capturing unrelated refreshes', async () => {
@@ -630,11 +667,9 @@ test('writes an @@inject again when the message has its earlier text again', asy
 })
 
 test('compiled display reads preserve defaults, context updates and conditional dependencies', async () => {
-    const { InMemoryWorker } = await import('../../../tests/support/regexWorker')
-    const workerModule = await import('./regexWorkerClient')
     const worker = new InMemoryWorker()
-    const client = new workerModule.RegexWorkerClient(() => worker)
-    const factory = vi.spyOn(workerModule, 'getSharedRegexWorkerClient').mockReturnValue(client)
+    const client = new regexWorkerClient.RegexWorkerClient(() => worker)
+    const factory = vi.spyOn(regexWorkerClient, 'getSharedRegexWorkerClient').mockReturnValue(client)
     try {
         const panel = { ...statusPanel,
             out: '{{#if {{equal::{{getvar::show}}::1}}}}<b>{{getvar::hp}}/{{getvar::fallback}}</b>{{/if}}',

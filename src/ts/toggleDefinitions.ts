@@ -1,13 +1,34 @@
 import { get } from 'svelte/store'
 import { DBState, selectedCharID } from './stores.svelte'
-import { getModuleToggles } from './process/modules'
+import { getModuleToggles, type RisuModule } from './process/modules'
+import type { Database } from './storage/database.svelte'
 import { parseToggleSyntax, type sidebarToggle, type sidebarToggleGroup } from './util'
 
 /** Toggle definitions shown in the sidebar: global prompt toggles, enabled modules, and the selected character's own toggles. */
-export function currentToggleDefinitions(): string {
-    const character = DBState.db.characters[get(selectedCharID)]
-    const own = !!character ? (character.customModuleToggle ?? '') : ''
-    return `${DBState.db.customPromptTemplateToggle ?? ''}\n${getModuleToggles()}\n${own}`
+export function currentToggleDefinitions(
+    database: Database = DBState.db,
+    selected = get(selectedCharID),
+    modules?: RisuModule[],
+): string {
+    const own = database.characters?.[selected]?.customModuleToggle ?? ''
+    const enabled = modules
+        ? modules.map(module => module.customModuleToggle ?? '').join('\n')
+        : getModuleToggles(database)
+    return `${database.customPromptTemplateToggle ?? ''}\n${enabled}\n${own}`
+}
+
+let cachedDefinitions = ''
+const zeroDefaultKeys = new Set<string>()
+
+export function defaultToggleValue(key: string, definitions: string): string {
+    if (definitions !== cachedDefinitions) {
+        zeroDefaultKeys.clear()
+        for (const toggle of parseToggleSyntax(definitions)) {
+            if (toggle.type === undefined || toggle.type === 'select') zeroDefaultKeys.add('toggle_' + toggle.key)
+        }
+        cachedDefinitions = definitions
+    }
+    return zeroDefaultKeys.has(key) ? '0' : 'null'
 }
 
 /** `toggle_` variable keys of the definitions that hold a value (switches, selects, text fields). */

@@ -11,7 +11,7 @@ import { DBState, selIdState } from '../stores.svelte';
 import { aiWatermarkingLawApplies, getFileSrc, getFileImageSource } from '../globalApi.svelte';
 import { isTauri } from "src/ts/platform"
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
-import { noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads, type DisplayReadRecord } from '../process/scriptVariableReads';
+import { noteChatVariableRead, recordChatVariableReads, type DisplayReadRecord } from '../process/scriptVariableReads';
 import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts';
 import { beginDisplayWork, displayRecoveryTarget } from '../displayRecovery.svelte';
@@ -1308,10 +1308,7 @@ function readMatcherChatVar(context: matcherArg | null, key: string): string {
 }
 
 function readMatcherGlobalChatVar(context: matcherArg | null, key: string): string {
-    noteUntrackedVariableRead()
-    return context?.globalChatVariables
-        ? context.globalChatVariables[key] ?? 'null'
-        : getGlobalChatVar(key)
+    return getGlobalChatVar(key, context ?? undefined)
 }
 
 function calcMatcherString(context: matcherArg | null, text: string): number {

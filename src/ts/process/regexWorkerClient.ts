@@ -14,6 +14,13 @@ export type RegexWorkerPlanEntry = [
     conditional?: boolean,
 ]
 
+interface RegexContinuation {
+    start: number
+    end: number
+    skipPlainCbs?: boolean
+    multiPassCbs?: boolean
+}
+
 export type RegexWorkerRequest = {
     type: 'register'
     revision: number
@@ -24,7 +31,7 @@ export type RegexWorkerRequest = {
     id: number
     revision: number
     input: string
-    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
+    continuation?: RegexContinuation
     reuseInput?: boolean
     cbsContext?: DisplayCbsContext
 } | {
@@ -78,7 +85,7 @@ export interface RegexWorkerLike {
 export interface RegexWorkerExecuteOptions {
     signal?: AbortSignal
     timeoutMs?: number
-    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
+    continuation?: RegexContinuation
     cbsContext?: DisplayCbsContext
 }
 
@@ -88,7 +95,7 @@ interface PendingRequest {
     tests?: { pattern: string, flags: string, inputs: string[] }
     matches?: boolean[]
     cbsContext?: DisplayCbsContext
-    continuation?: { start: number, end: number, skipPlainCbs?: boolean }
+    continuation?: RegexContinuation
     input: string
     timeoutMs: number
     ruleIndex?: number

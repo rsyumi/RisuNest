@@ -5,6 +5,8 @@ import { getCurrentChat } from '../storage/database.svelte'
 import type { Chat, Database } from '../storage/database.svelte'
 import { noteChatVariableRead, noteUntrackedVariableRead } from '../process/scriptVariableReads'
 import { findCharacterById } from '../process/scriptCharacterLookup'
+import { currentToggleDefinitions, defaultToggleValue } from '../toggleDefinitions'
+import type { matcherArg } from '../cbs'
 
 export function getChatVarFromConversation(
     database: Database,
@@ -72,13 +74,22 @@ export function setGLChatVar(key:string, value:string) {
     }
 }
 
-export function getGlobalChatVar(key:string): string {
+export function getGlobalChatVar(key: string, context?: Pick<matcherArg, 'db' | 'selectedCharID' | 'modules' | 'globalChatVariables'>): string {
     noteUntrackedVariableRead()
-    const vt = getGLChatVar(key)
-    if(vt !== 'null' && vt){
-        return vt
+    const snapshot = context?.globalChatVariables
+    if (!snapshot) {
+        const local = getGLChatVar(key)
+        if (local && local !== 'null') return local
     }
-    return DBState.db.globalChatVariables[key] ?? 'null'
+    const value = (snapshot ?? DBState.db.globalChatVariables)[key]
+    if (value != null) return value
+    if (!key.startsWith('toggle_')) return 'null'
+    const definitions = currentToggleDefinitions(
+        context?.db,
+        context?.selectedCharID ?? (snapshot ? 0 : undefined),
+        context?.modules ?? (snapshot ? [] : undefined),
+    )
+    return defaultToggleValue(key, definitions)
 }
 
 export function setGlobalChatVar(key:string, value:string) {

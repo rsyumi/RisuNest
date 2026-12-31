@@ -700,6 +700,7 @@ test.each([false, true])('prepares newly exposed screenshot CBS and subsequent s
 
 test.each([false, true])('screenshots defer regex-created CBS reads until rendering (translation %s)', async (translate) => {
     const messages: Message[] = Array.from({ length: 80 }, (_, index) => ({ role: 'char', data: index === 6 ? 'H2' : `row ${index}` }))
+    messages[2].data += ' / {{previouschatlog::1}}'
     const character = makeCharacter('Screenshot', messages)
     character.customscript = [{ type: 'editdisplay', in: 'H([0-9]+)', out: '{{previouschatlog::$1}}', flag: 'g', ableFlag: true }] as any
     const database = { ...makeDatabase(character, 'Screenshot'), translatorType: 'bergamot', htmlTranslation: true,
@@ -719,8 +720,8 @@ test.each([false, true])('screenshots defer regex-created CBS reads until render
         bergamotTranslate.mockResolvedValueOnce('H2')
         text = await translateHTML(text, false, character, 6, false, { scriptContext })
     }
-    expect(await ParseMarkdown(text, character, 'back', 6, {}, { scriptContext })).toBe('row 2')
-    expect(bodyIndices).toEqual([6, 2])
+    expect(await ParseMarkdown(text, character, 'back', 6, {}, { scriptContext })).toBe('row 2 / row 1')
+    expect(bodyIndices).toEqual([6, 2, 1])
 })
 
 test.each([false, true])('backward CBS scans use backend-aware bounded reads (projected %s)', async (projected) => {
@@ -922,11 +923,14 @@ test('uses frozen CBS values after the live database, persona, variables, and mo
 
 test('uses frozen variable snapshots for #when operators', () => {
     const frozenCharacter = makeCharacter('Frozen')
+    frozenCharacter.customModuleToggle = 'own=Character'
     const frozenDatabase = makeDatabase(frozenCharacter, 'Frozen')
+    frozenDatabase.customPromptTemplateToggle = 'mode=Mode=select=A,B'
     const parserContext = {
         db: frozenDatabase,
         chara: frozenCharacter,
         chatID: 1,
+        modules: [{ id: 'frozen', name: 'Frozen', description: '', customModuleToggle: 'mod=Module' }],
         chatVariables: { enabled: '1', score: 'Frozen score' },
         globalChatVariables: { toggle_enabled: '1' },
     }
@@ -935,7 +939,8 @@ test('uses frozen variable snapshots for #when operators', () => {
         $enabled: '0',
         $score: 'Live score',
     }
-    live.database.globalChatVariables = { toggle_enabled: '0' }
+    live.database.globalChatVariables = { toggle_enabled: '0', toggle_mod: '1' }
+    live.database.customPromptTemplateToggle = 'live=Live'
 
     expect(risuChatParser(
         [
@@ -943,9 +948,13 @@ test('uses frozen variable snapshots for #when operators', () => {
             '{{#when::score::vis::Frozen score}}vis{{/when}}',
             '{{#when::toggle::enabled}}toggle{{/when}}',
             '{{#when::enabled::tis::1}}tis{{/when}}',
+            '{{#when::mode::tis::0}}default{{/when}}',
+            '{{getglobalvar::toggle_own}}',
+            '{{getglobalvar::toggle_mod}}',
+            '{{getglobalvar::toggle_live}}',
         ].join('|'),
         parserContext,
-    )).toBe('var|vis|toggle|tis')
+    )).toBe('var|vis|toggle|tis|default|0|0|null')
 })
 
 test('uses frozen CBS values for the initial message and dynamic regex pattern', async () => {

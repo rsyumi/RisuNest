@@ -2097,6 +2097,7 @@ fn read_character_block<R: Read>(
     let seen_chat_ids = RefCell::new(HashSet::new());
     let seed = CharacterSeed {
         hold,
+        cold_stub: None,
         seen_chat_ids: &seen_chat_ids,
         chats_to_skip: 0,
         limits,
@@ -2244,6 +2245,7 @@ struct CharacterMetadata {
     character_id: Option<String>,
     name: String,
     cold_key: Option<String>,
+    trash_time: Option<Value>,
     chats_count: u64,
     /// The chat IDs a character lists when its chats are in blocks of their own.
     listed_chats: Option<Vec<String>>,
@@ -2293,13 +2295,14 @@ impl<'de> Visitor<'de> for CharacterMetadataSeed<'_> {
                 let metadata = metadata.as_mut().unwrap();
                 metadata.chats_count += 1;
                 metadata.listed_chats = map.next_value_seed(split_chats::ListedChatsSeed(self.record_bytes))?;
-            } else if !self.wrapped && matches!(key.as_str(), "chaId" | "name" | "coldstorage" | "type") {
+            } else if !self.wrapped && matches!(key.as_str(), "chaId" | "name" | "coldstorage" | "type" | "trashTime") {
                 let value = map.next_value_seed(BoundedValueSeed(self.record_bytes))?;
                 let metadata = metadata.as_mut().unwrap();
                 match key.as_str() {
                     "type" => metadata.kind = value.as_str().map(str::to_owned),
                     "chaId" => metadata.character_id = value.as_str().map(str::to_owned),
                     "name" => metadata.name = value.as_str().unwrap_or_default().to_owned(),
+                    "trashTime" => metadata.trash_time = Some(value),
                     _ => metadata.cold_key = value.as_str().filter(|key| !key.is_empty()).map(str::to_owned),
                 }
             } else { map.next_value::<IgnoredAny>()?; }
@@ -2333,7 +2336,7 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
         if read == 0 { break; }
         spool.write_all(&buffer[..read]).map_err(|error| staging_io(error, seed.staging_error))?;
     }
-    let metadata = read_character_metadata(&mut spool, &seed, false)?
+    let mut metadata = read_character_metadata(&mut spool, &seed, false)?
         .ok_or_else(|| <serde_json::Error as de::Error>::custom("a character object is required"))?;
     if metadata.character_id.as_deref() != Some(seed.expected_id) {
         return Err(<serde_json::Error as de::Error>::custom("character block name does not match chaId"));
@@ -2342,12 +2345,12 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
         seed.job.record_restore_omission("excludedCharacters", 1).map_err(<serde_json::Error as de::Error>::custom)?;
         return Ok(CharacterBlock::Excluded);
     }
-    let listed_chats = metadata.listed_chats;
-    let mut name = metadata.name;
+    let listed_chats = metadata.listed_chats.take();
+    let mut name = std::mem::take(&mut metadata.name);
     let mut chats_to_skip = metadata.chats_count.saturating_sub(1);
     let mut envelope_occurrence = 0;
     let mut wrapped = false;
-    if let Some(key) = metadata.cold_key {
+    if let Some(key) = metadata.cold_key.take() {
         let path = seed.sink.cold_payload_path(&key).map_err(|error| {
             *seed.staging_error.borrow_mut() = Some(error);
             <serde_json::Error as de::Error>::custom("cold payload lookup failed")
@@ -2376,7 +2379,10 @@ fn read_character_json<R: Read>(reader: &mut R, seed: CharacterSeed<'_>) -> Resu
     }
     spool.rewind().map_err(|error| staging_io(error, seed.staging_error))?;
     let (origin, seen_chat_ids) = (seed.origin, seed.seen_chat_ids);
-    let seed = CharacterSeed { character_name: &name, chats_to_skip, hold: seed.hold || listed_chats.is_some(), ..seed };
+    let seed = CharacterSeed {
+        character_name: &name, chats_to_skip, hold: seed.hold || listed_chats.is_some(),
+        cold_stub: wrapped.then_some(metadata), ..seed
+    };
     let reader = DecodedLimitReader::new(spool, seed.limits.max_decoded_block_bytes, seed.job, "cold character");
     let reader = RecordLimitReader { inner: BufReader::new(reader), bytes: seed.record_bytes };
     let mut deserializer = serde_json::Deserializer::from_reader(reader);
@@ -2526,6 +2532,7 @@ type HeldRecord = Option<(Value, i64)>;
 
 struct CharacterSeed<'a> {
     hold: bool,
+    cold_stub: Option<CharacterMetadata>,
     seen_chat_ids: &'a RefCell<HashSet<String>>,
     chats_to_skip: u64,
     limits: RestoreLimits,
@@ -2604,6 +2611,13 @@ impl<'de> Visitor<'de> for CharacterVisitor<'_> {
         }
         detail.remove("coldstorage");
         detail.remove("coldStoragedChats");
+        // A character can enter or leave the trash while its body is archived.
+        if let Some(stub) = self.0.cold_stub {
+            detail.remove("trashTime");
+            if let Some(time) = stub.trash_time {
+                insert_detail::<A::Error>(&mut detail, self.0.record_bytes.limit, "trashTime".into(), time)?;
+            }
+        }
         let character_id = detail
             .get("chaId")
             .and_then(Value::as_str)
@@ -3941,15 +3955,22 @@ pub(super) mod tests {
             let (directory, mut sink) = fixture();
             let messages = (0..300).map(|index| json!({"role":"user", "data":format!("synthetic-{index}"), "chatId":format!("m-{index}")})).collect::<Vec<_>>();
             sink.cold_payloads = Some(std::collections::HashMap::from([
-                write_cold_payload(directory.path(), "character", &json!({"character":{"chaId":"char-1", "name":"Expanded", "chats":[cold_chat("chat")], "coldStoragedChats":["chat"]}})),
+                write_cold_payload(directory.path(), "character", &json!({"character":{"chaId":"char-1", "name":"Expanded", "trashTime":1, "chats":[cold_chat("chat")], "coldStoragedChats":["chat"]}})),
                 write_cold_payload(directory.path(), "chat", &json!({"message":messages, "scriptstate":{"restored":true}, "bindedPersona":"persona"})),
             ]));
-            let source = cold_block_source(directory.path(), br#"{"chaId":"char-1","chats":[{"id":"discarded-stub","message":[{"role":"user","data":"must not stage"}]}],"name":"Stub","coldstorage":"character"}"#, compressed);
+            let trash = if compressed { r#","trashTime":1234"# } else { "" };
+            let stub = format!(r#"{{"chaId":"char-1","chats":[{{"id":"discarded-stub","message":[{{"role":"user","data":"must not stage"}}]}}],"name":"Stub","coldstorage":"character"{trash}}}"#);
+            let source = cold_block_source(directory.path(), stub.as_bytes(), compressed);
             let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
             restore_block_risu_save_path(&source, 1, &job, &sink).unwrap();
             let restored = sink.store.lock().unwrap().materialize(Some(2)).unwrap();
             let character = &restored["characters"][0];
             assert_eq!(character["name"], "Expanded");
+            if compressed {
+                assert_eq!(character["trashTime"], json!(1234));
+            } else {
+                assert!(character.get("trashTime").is_none());
+            }
             assert!(character.get("coldstorage").is_none());
             assert!(character.get("coldStoragedChats").is_none());
             assert_eq!(character["chats"].as_array().unwrap().len(), 1);
