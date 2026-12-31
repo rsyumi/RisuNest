@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({
     db: {
         aiModel: 'pluginmodel:::TestProvider',
         subModel: 'pluginmodel:::TestProvider',
-        fallbackModels: {},
+        fallbackModels: {} as Record<string, string[]>,
+        banCharacterset: [] as string[],
         requestRetrys: 2,
         maxResponse: 300,
         temperature: 80,
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
         genTime: 1,
     },
     provider: vi.fn(),
+    openAI: vi.fn(),
 }))
 
 vi.mock('src/ts/storage/database.svelte', () => ({
@@ -39,7 +41,7 @@ vi.mock('src/ts/process/transformers', () => ({ runTransformers: vi.fn() }))
 vi.mock('src/ts/process/request/anthropic', () => ({ requestClaude: vi.fn() }))
 vi.mock('src/ts/process/request/google', () => ({ requestGoogleCloudVertex: vi.fn() }))
 vi.mock('src/ts/process/request/openAI/requests', () => ({
-    requestOpenAI: vi.fn(),
+    requestOpenAI: mocks.openAI,
     requestOpenAILegacyInstruct: vi.fn(),
     requestOpenAIResponseAPI: vi.fn(),
 }))
@@ -60,7 +62,7 @@ vi.mock('src/ts/model/modellist', async () => ({
         name: 'TestProvider',
         internalID: id,
         provider: LLMProvider.AsIs,
-        format: LLMFormat.Plugin,
+        format: id.startsWith('pluginmodel:::') ? LLMFormat.Plugin : LLMFormat.OpenAICompatible,
         flags: [LLMFlags.hasFullSystemPrompt],
         parameters: [],
         tokenizer: LLMTokenizer.Unknown,
@@ -163,10 +165,14 @@ describe('plugin provider failures', () => {
 })
 
 describe('retries of a request', () => {
+    const banned = { success: true, content: 'привет' }
+
     beforeEach(() => {
         mocks.provider.mockReset()
+        mocks.openAI.mockReset()
         vi.mocked(runTrigger).mockReset()
         pluginV2.replacerbeforeRequest.clear()
+        Object.assign(mocks.db, { requestRetrys: 2, fallbackModels: {}, banCharacterset: [] })
     })
 
     it.each(['plugin', 'trigger'])('send the prompt a %s edited once, not again on top of the last attempt', async (editor) => {
@@ -188,5 +194,34 @@ describe('retries of a request', () => {
 
         const sent = mocks.provider.mock.calls.map(([arg]) => arg.prompt_chat)
         expect(sent).toEqual(Array(3).fill([{ role: 'user', content: 'hello edited' }, added]))
+    })
+
+    it.each([0, 2])('stop after requestRetrys (%i) when every reply has a banned character', async (requestRetrys) => {
+        Object.assign(mocks.db, { requestRetrys, banCharacterset: ['Cyrl'] })
+        const abort = new AbortController()
+        mocks.provider.mockImplementation(async () => {
+            if (mocks.provider.mock.calls.length > 10) abort.abort()
+            return banned
+        })
+
+        const res = await request(abort.signal)
+
+        expect(mocks.provider).toHaveBeenCalledTimes(requestRetrys + 1)
+        expect(res).toMatchObject({ type: 'fail' })
+    })
+
+    it('move on to the next fallback model when a model keeps replying with a banned character', async () => {
+        Object.assign(mocks.db, { requestRetrys: 1, banCharacterset: ['Cyrl'], fallbackModels: { model: ['first', 'second'] } })
+        const abort = new AbortController(), models: string[] = []
+        mocks.openAI.mockImplementation(async ({ aiModel }: { aiModel: string }) => {
+            models.push(aiModel)
+            if (models.length > 10) abort.abort()
+            return { type: 'success', result: aiModel === 'second' ? 'hello' : 'привет' }
+        })
+
+        const res = await request(abort.signal)
+
+        expect(models).toEqual(['first', 'first', 'second'])
+        expect(res).toMatchObject({ type: 'success', result: 'hello', model: 'second' })
     })
 })

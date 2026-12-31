@@ -338,6 +338,7 @@ export const languageVietnamese = {
     regexScriptTimeout: "Đã bỏ qua tập lệnh Regex vì quá thời gian thực thi.",
     generationInterruptedInBackground: "Quá trình tạo phản hồi trong nền đã bị gián đoạn.",
     generationConversationChanged: "Không thể áp dụng phản hồi vì cuộc trò chuyện đã thay đổi trong lúc tạo phản hồi. Hãy thử lại.",
+    bannedCharacterset: (set) => `Phản hồi chứa ký tự đã chọn trong "Tự động tạo lại khi gặp bộ ký tự": ${set}`,
     mcpDesktopOnly: "Bạn có thể dùng MCP cục bộ trong ứng dụng máy tính.",
     mcpToolsUnavailable: (name) => `Không thể dùng công cụ của MCP "${name}".`,
     mcpLoginRequired: (name) => `Không thể dùng công cụ của MCP "${name}". Hãy đăng nhập lại.`,

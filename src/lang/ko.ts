@@ -1926,6 +1926,7 @@ export const languageKorean = {
     "regexScriptTimeout": "정규식 스크립트 실행 시간이 초과되어 건너뛰었습니다.",
     "generationInterruptedInBackground": "백그라운드에서 응답 생성이 중단되었습니다.",
     "generationConversationChanged": "응답 생성 중 대화가 변경되어 응답을 반영하지 못했습니다. 다시 시도하세요.",
+    bannedCharacterset: (set: string) => `답변에 '문자 집합으로 자동 재생성'에서 선택한 문자가 포함되었습니다: ${set}`,
     "mcpDesktopOnly": "로컬 MCP는 데스크톱 앱에서 사용할 수 있습니다.",
     mcpToolsUnavailable: (name: string) => `'${name}' MCP의 도구를 사용할 수 없습니다.`,
     mcpLoginRequired: (name: string) => `'${name}' MCP의 도구를 사용할 수 없습니다. 다시 로그인해주세요.`,

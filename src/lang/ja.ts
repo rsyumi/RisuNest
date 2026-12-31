@@ -1887,6 +1887,7 @@ export const languageJapanese = {
     regexScriptTimeout: "正規表現スクリプトの実行時間が上限を超えたため、スキップしました。",
     generationInterruptedInBackground: "バックグラウンドでの応答生成が中断されました。",
     generationConversationChanged: "応答の生成中に会話が変更されたため、応答を反映できませんでした。もう一度お試しください。",
+    bannedCharacterset: (set) => `応答に「指定の文字セットを検出したら自動で再生成」で選択した文字が含まれています: ${set}`,
     mcpDesktopOnly: "ローカルMCPはデスクトップアプリで利用できます。",
     mcpToolsUnavailable: (name) => `MCP「${name}」のツールを利用できません。`,
     mcpLoginRequired: (name) => `MCP「${name}」のツールを利用できません。再ログインしてください。`,

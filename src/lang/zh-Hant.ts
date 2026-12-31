@@ -265,6 +265,7 @@ export const languageChineseTraditional = {
     regexScriptTimeout: "Regex 腳本執行逾時，已略過。",
     generationInterruptedInBackground: "背景回覆生成作業已中斷。",
     generationConversationChanged: "生成回覆期間對話已變更，因此無法套用回覆。請重試。",
+    bannedCharacterset: (set) => `回覆包含「出現指定字元集時自動重新生成」中選擇的字元：${set}`,
     mcpDesktopOnly: "桌面版應用程式支援本機 MCP。",
     mcpToolsUnavailable: (name) => `無法使用 MCP「${name}」的工具。`,
     mcpLoginRequired: (name) => `無法使用 MCP「${name}」的工具。請重新登入。`,

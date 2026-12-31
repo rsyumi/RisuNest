@@ -338,6 +338,7 @@ export const languageChinese = {
     regexScriptTimeout: "正则表达式脚本执行超时，已跳过。",
     generationInterruptedInBackground: "应用在后台生成回复时被中断。",
     generationConversationChanged: "生成回复期间对话发生了变化，未能将回复添加到对话中。请重试。",
+    bannedCharacterset: (set) => `回复包含“按字符集自动重新生成”中选择的字符：${set}`,
     mcpDesktopOnly: "本地 MCP 仅可在桌面应用中使用。",
     mcpToolsUnavailable: (name) => `无法使用 MCP“${name}”的工具。`,
     mcpLoginRequired: (name) => `无法使用 MCP“${name}”的工具。请重新登录。`,

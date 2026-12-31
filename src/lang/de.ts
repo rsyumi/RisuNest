@@ -338,6 +338,7 @@ export const languageGerman = {
     regexScriptTimeout: "Ein Regex-Skript hat das Zeitlimit überschritten und wurde übersprungen.",
     generationInterruptedInBackground: "Die Antwortgenerierung wurde im Hintergrund unterbrochen.",
     generationConversationChanged: "Der Chat wurde während der Generierung geändert. Die Antwort konnte daher nicht übernommen werden. Versuchen Sie es erneut.",
+    bannedCharacterset: (set) => `Die Antwort enthält Zeichen, die unter „Bei Zeichensatz automatisch neu generieren“ ausgewählt sind: ${set}`,
     mcpDesktopOnly: "Lokale MCPs sind in der Desktop-App verfügbar.",
     mcpToolsUnavailable: (name) => `Die Tools des MCP „${name}“ sind nicht verfügbar.`,
     mcpLoginRequired: (name) => `Die Tools des MCP „${name}“ sind nicht verfügbar. Bitte melden Sie sich erneut an.`,

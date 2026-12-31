@@ -2069,6 +2069,7 @@ export const languageEnglish = {
     "regexScriptTimeout": "A regex script took too long and was skipped.",
     "generationInterruptedInBackground": "Response generation was interrupted in the background.",
     "generationConversationChanged": "The conversation changed during generation, so the response could not be applied. Please try again.",
+    bannedCharacterset: (set: string) => `The response contains characters selected in "Auto Regenerate On Characterset": ${set}`,
     "screenshotPreparationFailed": "Screenshot preparation failed. Reduce the range and try again.",
     "mcpDesktopOnly": "Local MCPs are available in the desktop app.",
     mcpToolsUnavailable: (name: string) => `The tools of the MCP "${name}" are not available.`,

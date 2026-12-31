@@ -359,20 +359,19 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
             }
     
             if(da.type === 'success' && db.banCharacterset?.length > 0){
-                let failed = false
                 for(const set of db.banCharacterset){
                     console.log(set)
                     const checkRegex = new RegExp(`\\p{Script=${set}}`, 'gu')
     
                     if(checkRegex.test(da.result)){
-                        trys += 1
-                        failed = true
+                        // A failed attempt, so the retry limit and the fallback models apply.
+                        da = {
+                            type: 'fail',
+                            result: language.bannedCharacterset(new Intl.DisplayNames([navigator.language, 'en'], { type: 'script' }).of(set)),
+                            model: da.model
+                        }
                         break
                     }
-                }
-    
-                if(failed){
-                    continue
                 }
             }
     

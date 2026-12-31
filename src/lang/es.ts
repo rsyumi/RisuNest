@@ -339,6 +339,7 @@ export const languageSpanish = {
     regexScriptTimeout: "Se omitió el script Regex porque se agotó el tiempo de ejecución.",
     generationInterruptedInBackground: "Se interrumpió la generación de la respuesta en segundo plano.",
     generationConversationChanged: "No se pudo aplicar la respuesta porque la conversación cambió mientras se generaba. Vuelve a intentarlo.",
+    bannedCharacterset: (set) => `La respuesta contiene caracteres seleccionados en «Regenerar automáticamente según el conjunto de caracteres»: ${set}`,
     mcpDesktopOnly: "El MCP local está disponible en la aplicación de escritorio.",
     mcpToolsUnavailable: (name) => `Las herramientas del MCP «${name}» no están disponibles.`,
     mcpLoginRequired: (name) => `Las herramientas del MCP «${name}» no están disponibles. Vuelve a iniciar sesión.`,
