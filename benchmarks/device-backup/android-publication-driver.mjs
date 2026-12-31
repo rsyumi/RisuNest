@@ -73,7 +73,7 @@ async function connect() {
     return result.result.value;
   };
   await call('Network.enable');
-  await call('Network.setBlockedURLs',{urls:[...REALM_BLOCKED_URL_PATTERNS,'*update.rsyumi.workers.dev/translator/prompt-presets.json*']});
+  await call('Network.setBlockedURLs',{urls:[...REALM_BLOCKED_URL_PATTERNS,'*update.rsyumi.*/*/prompt-presets.json*']});
   let ready=false;
   for (let i=0;i<120;i++) {
     ready=await evaluate(`typeof window.__TAURI_INTERNALS__?.invoke==='function' && typeof ${api}?.state==='function' && typeof ${api}?.receipt==='function'`);

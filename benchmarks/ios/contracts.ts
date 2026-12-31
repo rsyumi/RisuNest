@@ -5,6 +5,7 @@ import { join } from "@tauri-apps/api/path";
 import { exists, mkdir, readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { platform } from "@tauri-apps/plugin-os";
 import { nativeDataPath } from "../../src/ts/storage/nativePaths";
+import { DEFAULT_PLUGIN_NAMES } from "../../src/ts/plugins/defaultPlugins";
 import {
   NativeCommitTransport,
   encodeNativeCommit,
@@ -44,7 +45,7 @@ async function initialize() {
   // Keep the synthetic profile free of downloaded defaults and their permission dialogs.
   await invoke("pds_set_device_setting", {
     key: "risuNestDefaultPluginsAttempted",
-    value: JSON.stringify(["provider-manager", "yumi-translator"]),
+    value: JSON.stringify(DEFAULT_PLUGIN_NAMES),
   });
   const { stagingId } = await invoke<{ stagingId: string }>(
     "pds_replace_begin",

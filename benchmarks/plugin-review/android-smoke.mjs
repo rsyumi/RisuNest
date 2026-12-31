@@ -72,7 +72,7 @@ async function connect() {
     const close = () => { for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(new Error('CDP closed')) }; pending.clear(); ws.close() }
     try {
         await call('Network.enable')
-        await call('Network.setBlockedURLs', { urls: [...REALM_BLOCKED_URL_PATTERNS, '*update.rsyumi.workers.dev/translator/prompt-presets.json*'] })
+        await call('Network.setBlockedURLs', { urls: [...REALM_BLOCKED_URL_PATTERNS, '*update.rsyumi.*/*/prompt-presets.json*'] })
         assert.equal(await evaluate('document.title'), title)
         assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('plugin:app|identifier')"), configuredIdentifier)
         return { call, evaluate, close }

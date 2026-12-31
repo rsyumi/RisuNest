@@ -76,7 +76,7 @@ describe("iOS synthetic profile ownership", () => {
   it("establishes ownership before writing and reopens the retained profile after restart", async () => {
     await initialize();
     expect(native.revision).toBe(1);
-    expect(native.settings.get("risuNestDefaultPluginsAttempted")).toBe(JSON.stringify(["provider-manager", "yumi-translator"]));
+    expect(native.settings.get("risuNestDefaultPluginsAttempted")).toBe(JSON.stringify(["provider-manager", "yumi-translator", "yumi-assistant"]));
     expect(native.calls.indexOf("owner-write")).toBeLessThan(native.calls.indexOf("pds_replace_begin"));
     await guard();
     native.opened = false;

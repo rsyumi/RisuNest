@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { check, initialize, pause } from "./contracts";
 import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
+import { DEFAULT_PLUGIN_NAMES } from "../../src/ts/plugins/defaultPlugins";
 import { upgradeStoreAtStart } from "../../src/ts/nativeStartup";
 
 const expectedKey = "ios-synthetic-product-edit";
@@ -39,7 +40,7 @@ export async function schemaUpgrade(phase: "schema-upgrade" | "schema-restart") 
   const openMs = Math.round(performance.now() - start);
   await invoke("pds_set_device_setting", {
     key: "risuNestDefaultPluginsAttempted",
-    value: JSON.stringify(["provider-manager", "yumi-translator"]),
+    value: JSON.stringify(DEFAULT_PLUGIN_NAMES),
   });
   await acceptTerms();
   document.getElementById("benchmark")!.remove();

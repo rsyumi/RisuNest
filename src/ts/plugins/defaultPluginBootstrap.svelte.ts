@@ -14,13 +14,10 @@ import {
     persistentWorkingSetInputBlocked,
 } from '../storage/persistentDataRuntime.svelte'
 import { yieldToUi } from '../ui/yieldToUi'
+import { DEFAULT_PLUGIN_NAMES } from './defaultPlugins'
 import { importPlugin, requestDefaultPluginReload } from './plugins.svelte'
 
 const ATTEMPT_KEY = 'risuNestDefaultPluginsAttempted'
-const DEFAULT_PLUGINS = [
-    ['provider-manager', 'https://update.rsyumi.workers.dev/provider-manager.js'],
-    ['yumi-translator', 'https://update.rsyumi.workers.dev/yumi-translator.js'],
-] as const
 
 let started = false
 
@@ -30,7 +27,7 @@ function defaultPluginAttempts() {
     if (!Array.isArray(attempted) || attempted.some(name => typeof name !== 'string')) {
         throw new Error('Invalid default plugin attempt record')
     }
-    const pending = DEFAULT_PLUGINS.filter(([name]) => !attempted.includes(name))
+    const pending = DEFAULT_PLUGIN_NAMES.filter(name => !attempted.includes(name))
     return { markers, attempted, pending }
 }
 
@@ -39,17 +36,17 @@ async function installDefaultPlugins(): Promise<void> {
     if (!pending.length) return
     const epoch = getPersistentStorageAuthorityEpoch()
     assertPersistentMutationAllowed(epoch)
-    markers.setItem(ATTEMPT_KEY, JSON.stringify([...attempted, ...pending.map(([name]) => name)]))
+    markers.setItem(ATTEMPT_KEY, JSON.stringify([...attempted, ...pending]))
     await markers.flush()
 
     let installed = false
-    for (const [name, url] of pending) {
+    for (const name of pending) {
         assertPersistentMutationAllowed(epoch)
         if (DBState.db.plugins.some(plugin => plugin.name === name)) continue
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), 30_000)
         try {
-            const response = await fetch(url, { cache: 'no-store', signal: controller.signal })
+            const response = await fetch(`https://update.rsyumi.com/${name}.js`, { cache: 'no-store', signal: controller.signal })
             if (!response.ok) throw new Error(`Plugin download failed: ${response.status}`)
             const code = await response.text()
             assertPersistentMutationAllowed(epoch)

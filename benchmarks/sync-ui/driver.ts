@@ -1,4 +1,5 @@
 import { settled as domSettled } from "svelte";
+import { DEFAULT_PLUGIN_NAMES } from "../../src/ts/plugins/defaultPlugins";
 import { get } from "svelte/store";
 import { failureRecord, type FailureEntry, type FailureRecord } from "../failureRecord";
 
@@ -114,7 +115,7 @@ export class SyncDriver {
     // Downloaded default plugins would queue their own permission dialogs.
     await invoke("pds_set_device_setting", {
       key: "risuNestDefaultPluginsAttempted",
-      value: JSON.stringify(["provider-manager", "yumi-translator"]),
+      value: JSON.stringify(DEFAULT_PLUGIN_NAMES),
     });
     const { createNativeDeviceSettings } = await import("../../src/ts/storage/nativeDeviceSettings");
     // A queued terms dialog would hold every later dialog, including the replacement confirmation.
