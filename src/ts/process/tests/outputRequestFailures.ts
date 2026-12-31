@@ -159,16 +159,17 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
         }
     })
 
-    const abortFirstPut = <T>(store: string, matches: (value: T) => boolean) => abortPuts(store, matches, false)
+    const abortFirstPut = <T>(fixture: OutputRequestFixture, store: string, matches: (value: T) => boolean) => abortPuts(fixture, store, matches, false)
 
     // A script's edit is saved by whichever save runs next, which can be a background save instead of
-    // the request's own, so a case that fails that save fails every save of the edit.
-    function abortPuts<T>(store: string, matches: (value: T) => boolean, every: boolean) {
+    // the request's own, so a case that fails that save fails every save of the edit. Runtimes of
+    // earlier tests keep saving the shared working set to their own databases, which stay unfaulted.
+    function abortPuts<T>(fixture: OutputRequestFixture, store: string, matches: (value: T) => boolean, every: boolean) {
         let aborted = false
         const put = FakeObjectStore.prototype.put
         const spy = vi.spyOn(FakeObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
             const request = put.call(this, value, key)
-            if ((every || !aborted) && this.name === store && matches(value.value)) {
+            if ((every || !aborted) && this.transaction.db.name === fixture.databaseName && this.name === store && matches(value.value)) {
                 aborted = true
                 this.transaction.abort()
             }
@@ -197,7 +198,7 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
             } catch { rejected = true }
             return { success: true, content: 'provider recovered' }
         })
-        const fault = abortFirstPut('messagePages', (rows: Message[]) => rows.some(row => row.data === 'faulted edit'))
+        const fault = abortFirstPut(fixture, 'messagePages', (rows: Message[]) => rows.some(row => row.data === 'faulted edit'))
         try {
             await whileStreaming(fixture, async ({ finishStream }) => { await fixture.runNestedRequest(); finishStream() }, undefined, /AbortError|TransactionInactiveError|InvalidStateError/)
             expect(fault.aborted).toBe(true)
@@ -225,7 +226,7 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
             catch { rejected = true }
             return { success: true, content: 'provider recovered' }
         })
-        const fault = abortFirstPut('characters', (character: { desc: string }) => character.desc === 'faulted character edit')
+        const fault = abortFirstPut(fixture, 'characters', (character: { desc: string }) => character.desc === 'faulted character edit')
         try {
             await whileStreaming(fixture, async ({ finishStream }) => { await fixture.runNestedRequest(); finishStream() }, undefined,
                 changesChat ? /AbortError|TransactionInactiveError|InvalidStateError/ : true)
@@ -246,7 +247,7 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
             invoked = true
             return { success: true, content: 'unexpected callback' }
         })
-        const fault = abortPuts<Message[]>('messagePages', rows => rows.some(row => row.data === 'reply edited by trigger'), true)
+        const fault = abortPuts<Message[]>(fixture, 'messagePages', rows => rows.some(row => row.data === 'reply edited by trigger'), true)
         try {
             await whileStreaming(fixture, async ({ finishStream }) => { await fixture.runNestedRequest(); finishStream() }, undefined, /AbortError|TransactionInactiveError|InvalidStateError/)
             expect(fault.aborted).toBe(true)
@@ -283,7 +284,7 @@ export function registerNestedRequestFailureCases(nestedFixture: NestedFixture) 
         vi.mocked(alertInput).mockImplementationOnce(async () => { await entered.promise; return '' })
         const provider = vi.fn(async () => ({ success: true, content: 'unexpected callback' }))
         fixture.api.addProvider(outputPluginName, provider)
-        const fault = abortPuts<Message[]>('messagePages', rows => rows.some(row => row.data === 'sibling checkpoint'), true)
+        const fault = abortPuts<Message[]>(fixture, 'messagePages', rows => rows.some(row => row.data === 'sibling checkpoint'), true)
         try {
             await whileStreaming(fixture, async ({ finishStream, sending }) => {
                 await fixture.runNestedRequest()

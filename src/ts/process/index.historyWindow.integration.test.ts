@@ -298,7 +298,7 @@ async function bootWindowedConversation(
         await reopened.open()
         return reopened
     }
-    return { store, backgroundErrors, connect, async reopen() {
+    return { store, databaseName: name, backgroundErrors, connect, async reopen() {
         return (await (await connect()).readConversation('character-a', 'chat-a'))!.value
     } }
 }
