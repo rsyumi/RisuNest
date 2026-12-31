@@ -23,6 +23,16 @@
       },
       "versions": [
         {
+          "version": "1.8.0",
+          "buildVersion": "1.8.0",
+          "date": "2026-12-31T22:08:18Z",
+          "localizedDescription": "### New Features\n\n- Applied RisuAI v2026.12.244 changes.\n- Added appearance presets.\n- Added module groups and redesigned module management.\n- Redesigned the message generation info and made sent prompts and messages easier to check.\n- Added Yumi Assistant to the default plugins.\n\n### Improvements\n\n- Improved the first load of the app, character images, and chats.\n- Applied JPEGli to JPEG conversion of image attachments.\n- Added more folder icons.\n\n### Fixes\n\n- Fixed the scroll position sometimes moving unexpectedly.\n- Fixed jumps to distant messages stopping partway.\n- Fixed mouse wheel scrolling issues in chats on macOS and Linux.\n- Fixed replies or edits sometimes being lost when a plugin saved a chat.\n- Fixed requests sometimes retrying over and over when using Auto Regenerate On Characterset.\n- Fixed edits by plugins or triggers being applied more than once when a request was retried.\n- Fixed the app taking long to start or exit when the Sync server did not respond.\n- Fixed sync sometimes failing or not starting.\n- Fixed editing or chat branching sometimes failing during sync.\n- Fixed a “Script error.” window appearing when using media controls on iOS.\n- Fixed the misaligned background behind the input bar in the Aurora theme.",
+          "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.8.0/RisuNest-1.8.0-ios-aarch64-unsigned.ipa",
+          "size": 82677684,
+          "sha256": "9704c4817786ab2b1ddfc32bd02a56a24aabd93569945388a96024c16a8456d2",
+          "minOSVersion": "16.4"
+        },
+        {
           "version": "1.7.0",
           "buildVersion": "1.7.0",
           "date": "2026-12-25T13:43:33Z",
@@ -133,11 +143,11 @@
           "minOSVersion": "16.4"
         }
       ],
-      "version": "1.7.0",
-      "versionDate": "2026-12-25T13:43:33Z",
-      "versionDescription": "### Breaking Changes\n\n- Updating converts the database automatically. Older versions cannot open it or restore some backups. To go back to an older version, use Export for PocketRisu.\n- The sync data format of the Sync server and external storage changes (Sync server update required). After updating every device, switch the format in the sync settings; after the switch, only the same or newer versions can sync with each other.\n\n### New Features\n\n- Applied RisuAI v2026.12.240 changes (Aurora theme, message button layout, Plugin API, and more).\n- Added Japanese, Chinese, German, Spanish, and Vietnamese.\n- Redesigned the character list (folders, sorting, multi-select, undo).\n- Added sidebar expansion and an expandable chat list.\n- Added pausing and resuming sync.\n- Added a data folder choice to the Windows installer.\n- Added zoom settings on iOS.\n\n### Improvements\n\n- Reduced memory use with large libraries.\n- Plugin permissions are now asked for at once.\n- Plugin reloads caused by sync now wait while idle.\n- Improved cleanup of leftover files and added deleting downloaded models.\n- Added buttons for quick refresh and exit.\n\n### Fixes\n\n- Fixed chats added by sync or plugins losing notes, lorebooks, and variables.\n- Fixed replies or candidates being lost when a chat changed during a reply or reroll.\n- Fixed some characters and chats not opening and messages appearing blank.\n- Fixed attachments being lost when switching chats, and chats of deleted characters staying on screen.\n- Fixed MCP connection and streamed response errors.\n- Fixed HypaMemory summary issues.\n- Fixed the app not running on Ubuntu 22.04 and Debian 12.\n- Fixed the file picker not opening on some Windows PCs.\n- Fixed slow #each in CBS.\n- Fixed some characters remaining after several permanent deletions in a row.",
-      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.7.0/RisuNest-1.7.0-ios-aarch64-unsigned.ipa",
-      "size": 82446674
+      "version": "1.8.0",
+      "versionDate": "2026-12-31T22:08:18Z",
+      "versionDescription": "### New Features\n\n- Applied RisuAI v2026.12.244 changes.\n- Added appearance presets.\n- Added module groups and redesigned module management.\n- Redesigned the message generation info and made sent prompts and messages easier to check.\n- Added Yumi Assistant to the default plugins.\n\n### Improvements\n\n- Improved the first load of the app, character images, and chats.\n- Applied JPEGli to JPEG conversion of image attachments.\n- Added more folder icons.\n\n### Fixes\n\n- Fixed the scroll position sometimes moving unexpectedly.\n- Fixed jumps to distant messages stopping partway.\n- Fixed mouse wheel scrolling issues in chats on macOS and Linux.\n- Fixed replies or edits sometimes being lost when a plugin saved a chat.\n- Fixed requests sometimes retrying over and over when using Auto Regenerate On Characterset.\n- Fixed edits by plugins or triggers being applied more than once when a request was retried.\n- Fixed the app taking long to start or exit when the Sync server did not respond.\n- Fixed sync sometimes failing or not starting.\n- Fixed editing or chat branching sometimes failing during sync.\n- Fixed a “Script error.” window appearing when using media controls on iOS.\n- Fixed the misaligned background behind the input bar in the Aurora theme.",
+      "downloadURL": "https://github.com/rsyumi/RisuNest/releases/download/app-v1.8.0/RisuNest-1.8.0-ios-aarch64-unsigned.ipa",
+      "size": 82677684
     }
   ],
   "news": []
