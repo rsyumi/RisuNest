@@ -80,6 +80,8 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
     risuUnescape: (text: string) => text,
 }))
 
+import { pluginV2 } from 'src/ts/plugins/plugins.svelte'
+import { runTrigger } from 'src/ts/process/triggers'
 import { requestChatData } from '../request'
 
 function request(signal?: AbortSignal) {
@@ -157,5 +159,34 @@ describe('plugin provider failures', () => {
 
         expect(mocks.provider).toHaveBeenCalledTimes(mocks.db.requestRetrys + 1)
         expect(res).toMatchObject({ type: 'fail', result: 'temporary error' })
+    })
+})
+
+describe('retries of a request', () => {
+    beforeEach(() => {
+        mocks.provider.mockReset()
+        vi.mocked(runTrigger).mockReset()
+        pluginV2.replacerbeforeRequest.clear()
+    })
+
+    it.each(['plugin', 'trigger'])('send the prompt a %s edited once, not again on top of the last attempt', async (editor) => {
+        const added = { role: 'system' as const, content: 'added' }
+        if (editor === 'plugin') {
+            pluginV2.replacerbeforeRequest.add(async (messages) => {
+                messages[0].content += ' edited'
+                return [...messages, added]
+            })
+        } else {
+            vi.mocked(runTrigger).mockImplementation(async (_char, _mode, arg) => {
+                const [first, ...rest] = JSON.parse(arg.displayData)
+                return { displayData: JSON.stringify([{ ...first, content: `${first.content} edited` }, ...rest, added]) } as Awaited<ReturnType<typeof runTrigger>>
+            })
+        }
+        mocks.provider.mockResolvedValue({ success: false, content: 'temporary error' })
+
+        await request()
+
+        const sent = mocks.provider.mock.calls.map(([arg]) => arg.prompt_chat)
+        expect(sent).toEqual(Array(3).fill([{ role: 'user', content: 'hello edited' }, added]))
     })
 })

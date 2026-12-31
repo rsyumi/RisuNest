@@ -269,7 +269,6 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
 
     for(let fallbackIndex=0;fallbackIndex<fallBackModels.length;fallbackIndex++){
         let trys = 0
-        arg.formated = safeStructuredClone(originalFormated)
 
         if(fallbackIndex !== 0 && !fallBackModels[fallbackIndex]){
             continue
@@ -284,6 +283,8 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                 }
             }
     
+            // Replacers and the request trigger edit the prompt, so every attempt starts from the original.
+            arg.formated = safeStructuredClone(originalFormated)
             if(pluginV2.replacerbeforeRequest.size > 0){
                 for(const replacer of pluginV2.replacerbeforeRequest){
                     if (beforePlugin) {
