@@ -43,6 +43,7 @@ vi.mock('@tauri-apps/plugin-http', async () => (await import('./globalApi.testSu
 import { fetch as pluginFetch } from '@tauri-apps/plugin-http'
 import { invoke } from '@tauri-apps/api/core'
 import { addFetchLog, fetchNative, getFetchLogs, globalFetch } from './globalApi.svelte'
+import { requestsForGeneration } from './network/generationRequests'
 
 describe('network requests without application URL restrictions', () => {
     test.each([
@@ -212,6 +213,25 @@ describe('Tauri route request bodies', () => {
         expect(init.dataText).toBe('{"stream":true}')
         expect('body' in init).toBe(false)
         expect(init.headers).toEqual({ 'X-Request': 'value' })
+    })
+
+    test('batch status updates do not duplicate the request or count identical new sends as updates', () => {
+        const chatId = crypto.randomUUID()
+        const body = { requests: [{params:{messages:[]}}] }
+        const request = { chatId, body, url: 'https://api.example.invalid/batches', success: true }
+        addFetchLog({ ...request, response: 'pending' })
+        addFetchLog({ ...request, response: 'done' })
+        addFetchLog({ ...request, body: { ...body }, response: 'another' })
+        expect(requestsForGeneration(chatId).map(log => log.native?.deref()?.response)).toEqual(['done', 'another'])
+    })
+
+    test('keeps the full native model input for its message without enlarging the public fetch preview', async () => {
+        const chatId = crypto.randomUUID()
+        const body = JSON.stringify({ prompt: '한'.repeat(270000) + 'end' })
+        await fetchNative('https://api.example.invalid/v1', { method: 'POST', body, chatId })
+        expect(getFetchLogs()[0].body.length).toBeLessThan(body.length)
+        expect(requestsForGeneration(chatId).map(request => request.body)).toEqual([body])
+        expect(requestsForGeneration(crypto.randomUUID())).toEqual([])
     })
 
     test('nativeFetch logs a string body without encoding it for the Tauri route', async () => {

@@ -94,6 +94,7 @@ import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
 import { recordPluginProvider } from '../pluginProviderOwners';
+import { createProviderReporter, type PluginGeneration } from '../../network/generationRequests'
 import { recordUserInput } from '../pluginReloadActivity';
 
 /*
@@ -729,6 +730,7 @@ export async function resetAllPluginPermissions() {
 }
 
 type PluginV3ProviderOptions = PluginV2ProviderOptions & {
+    risunestRequestLog?: boolean
     model?: LLMModel
 }
 
@@ -913,6 +915,7 @@ const makeRisuaiAPIV3 = (
     const ownedDeviceStorage = createPluginDeviceKeyspace(plugin.name)
     const ownedSafeLocalStorage = new SafeLocalStorage(plugin.name, ownedDeviceStorage)
     const pluginLifetime = new AbortController()
+    const providerReporter = createProviderReporter(pluginLifetime.signal)
     const databaseAccess = getPluginDatabaseAccess(plugin.name, ownedPluginStorage)
     const permissionContext: PluginPermissionContext = {
         name: plugin.name,
@@ -1016,7 +1019,7 @@ const makeRisuaiAPIV3 = (
                     console.warn(`Request contains potentially sensitive header '${headerName}'. handling of such headers may be changed to only work with nativeFetch.`);
                 }
             }
-            return oldApis.risuFetch(url, options);
+            return oldApis.risuFetch(url, options?.chatId ? { ...options, chatId: undefined } : options);
         },
         nativeFetch: (url, options) => {
             assertPluginRequestUrlAllowed(url)
@@ -1027,14 +1030,14 @@ const makeRisuaiAPIV3 = (
                     console.warn(`Request contains potentially sensitive header '${headerName}'. handling of such headers may be changed to use server-side approch with write-only api access in the future for better security.`);
                 }
             }
-            return oldApis.nativeFetch(url, options);
+            return oldApis.nativeFetch(url, options?.chatId ? { ...options, chatId: undefined } : options);
         },
         getChar: getCompleteCurrentCharacter,
         setChar: setCompleteCurrentCharacter,
         addProvider: (name: string, func: (arg: PluginV2ProviderArgument, abortSignal?: AbortSignal) => Promise<PluginV2ProviderResult>, options?: PluginV3ProviderOptions) => {
             console.warn(`[WARN] addProvider is a powerful API that can potentially be unsafe if used incorrectly. addProvider's functionality might be limited or changed in future updates to ensure security. please use other APIs if possible.`);
             if (pluginLifetime.signal.aborted) return
-            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit) => {
+            const provider: (typeof pluginV2.providers extends Map<string, infer V> ? V : never) = async (arg, abortSignal, admit, log) => {
                const epoch = permissionEpoch
                const allowed = await getPluginPermission(permissionContext, 'provider');
                if(!allowed || pluginLifetime.signal.aborted){
@@ -1051,6 +1054,18 @@ const makeRisuaiAPIV3 = (
                //mode is overridden to v3, due to vulnerabilities using mode.
                //Alternative to mode will be added in future
                arg.mode = 'v3'
+               if (log) {
+                   const metadata: PluginGeneration = { name: options?.model?.name || name, plugin: plugin.name, reportsRequests: options?.risunestRequestLog === true }
+                   log.provider = metadata
+                   if (metadata.reportsRequests) {
+                       return providerReporter.run(log.generationId, metadata, abortSignal,
+                           () => epoch === permissionEpoch && pluginV2.providers.get(name) === provider,
+                           scope => {
+                               const args = { ...arg, risunestRequestScope: scope }
+                               return func(args, abortSignal)
+                           })
+                   }
+               }
                return await func(arg, abortSignal);
             }
             pluginV2.providers.set(name, provider)
@@ -1197,6 +1212,7 @@ const makeRisuaiAPIV3 = (
             risunest.readConversationContext(input),
         risunestPatchConversation: (input?: unknown) =>
             risunest.patchConversation(input),
+        risunestReportProviderRequest: providerReporter.report,
         risunestListHostTools: () =>
             risunest.listHostTools(),
         risunestCallHostTool: (input?: unknown) =>

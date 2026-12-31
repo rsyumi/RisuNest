@@ -1153,6 +1153,37 @@ describe('a windowed send through the production runtime', () => {
         } finally { fixture.access.closeReadBaselines() }
     })
 
+    it('reopens a generated message with the toggle values its prompt read', async () => {
+        const { reopen } = await bootWindowedConversation(storedMessages(), seed => {
+            seed.characters[0].customscript = []
+            seed.characters[0].triggerscript = []
+            seed.promptInfoInsideChat = true
+            seed.customPromptTemplateToggle = 'short=Short=text\nlong=Long=textarea\nchoice=Style=select=first,second\nempty=Empty=text\n'
+                + 'unset=Unset=select=first,second\nlocal=Local=select=first,second\noff=Off\non=On'
+            seed.globalChatVariables = { toggle_short: 'plain text', toggle_long: 'one\ntwo', toggle_choice: '1', toggle_local: '0', toggle_off: '1', toggle_own: '1' }
+            seed.characters[0].chats[0].GLGlobalVariables = { toggle_local: '1', toggle_off: '0', toggle_on: '1' }
+            ;(seed.characters[0] as character).customModuleToggle = 'own=Own=select=x,y'
+            seed.promptTemplate = [
+                { type: 'plain', type2: 'normal', role: 'system', text: ['unset', 'local', 'off', 'on', 'own'].map(key => `${key}={{getglobalvar::toggle_${key}}}`).join(' ') },
+                ...seed.promptTemplate,
+            ]
+        })
+        const { sendChat } = await import('./index.svelte')
+        vi.mocked(requestChatData).mockResolvedValueOnce({ type: 'success', result: 'answer' })
+        await expect(sendChat({ historyLimit: true })).resolves.toBe(true)
+        expect(vi.mocked(requestChatData).mock.lastCall![0].formated[0].content).toBe('unset=0 local=1 off=0 on=1 own=1')
+        const stored = await reopen()
+        expect(stored.message.at(-1)?.promptInfo?.promptToggles).toEqual([
+            { key: 'Short', value: 'plain text' },
+            { key: 'Long', value: 'one\ntwo' },
+            { key: 'Style', value: 'second' },
+            { key: 'Unset', value: 'first' },
+            { key: 'Local', value: 'second' },
+            { key: 'On', value: 'ON' },
+            { key: 'Own', value: 'y' },
+        ])
+    })
+
     it('allows parseRisuChat and its variable writes inside the provider callback without waiting for the send', async () => {
         const { reopen, backgroundErrors } = await bootWindowedConversation(storedMessages(), (seed) => {
             seed.characters[0].customscript = []

@@ -2,6 +2,25 @@ import { readFileSync } from 'node:fs'
 import { test, expect } from './fixture'
 import type {} from './chatRenderingMain'
 
+test('switching request views keeps the message reached by scrolling in either direction', async ({ page }) => {
+    await page.goto('/chatRendering.html')
+    await page.evaluate(() => window.chatRendering.showRequest(JSON.stringify({
+        messages: Array.from({ length: 40 }, (_, i) => ({ role: 'user', content: 'message ' + i })),
+    })))
+    const message = (index: number) => page.locator('[data-anchor="' + index + '"]')
+    const scrollTo = (index: number) => message(index).evaluate(node => node.scrollIntoView({block:'start'}))
+    const atTop = (index: number) => message(index).evaluate(node => {
+        const container = (node as HTMLElement).offsetParent!
+        return Math.abs(node.getBoundingClientRect().top - container.getBoundingClientRect().top)
+    })
+    await scrollTo(25)
+    await page.getByRole('button', {name:'JSON'}).click()
+    await expect.poll(() => atTop(25)).toBeLessThan(2)
+    await scrollTo(13)
+    await page.locator('button[aria-pressed=false]').click()
+    await expect.poll(() => atTop(13)).toBeLessThan(2)
+})
+
 test('managed auto images reserve their final size and release only owned styles', async ({ page }) => {
     let release!: () => void
     const loading = new Promise<void>(resolve => { release = resolve })

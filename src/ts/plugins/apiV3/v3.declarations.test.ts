@@ -102,6 +102,7 @@ describe('plugin API declarations', () => {
             'risunestReadGlobalVariables',
             'risunestReadPreset',
             'risunestReadSettings',
+            'risunestReportProviderRequest',
             'risunestSetFloatingDragRegion',
             'risunestShowFloatingWindow',
         ])
@@ -131,6 +132,7 @@ describe('plugin API declarations', () => {
             'risunestReadGlobalVariables',
             'risunestReadPreset',
             'risunestReadSettings',
+            'risunestReportProviderRequest',
             'risunestRestoreCharacter',
             'risunestSelectPreset',
             'risunestSetFloatingDragRegion',

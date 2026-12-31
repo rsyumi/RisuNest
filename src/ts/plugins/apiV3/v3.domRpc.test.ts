@@ -544,6 +544,41 @@ function __postToParent(message) {
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
     })
 
+    it('binds outgoing request reports to an opted-in guest call and keeps model names after it ends', async () => {
+        const { requestsForGeneration } = await import('../../network/generationRequests')
+        const name = 'log-fixture'
+        await startFixture(name, `
+            globalThis.rpcReady = risuai.addProvider('Registered', async arg => {
+                globalThis.report = () => risuai.risunestReportProviderRequest({
+                    scope: arg.risunestRequestScope, model: 'wire-model', format: 'openai',
+                    body: JSON.stringify({ messages: [{role:'user', content:'test'}], api_key:'synthetic-key' })
+                })
+                return { success:true, content:String(await globalThis.report()) }
+            }, {risunestRequestLog:true})
+        `)
+        const provider = mocks.providers.get('Registered')!
+        const log = { generationId: crypto.randomUUID() }
+        expect(await provider({}, undefined, undefined, log)).toEqual({success:true, content:'true'})
+        expect(log).toMatchObject({ provider: { name: 'Registered', plugin: name, reportsRequests: true, modelId: 'wire-model' } })
+        expect(await guest(name, 'return await globalThis.report()')).toBe(false)
+        expect(await provider({})).toMatchObject({content:'false'})
+        const requests = requestsForGeneration(log.generationId)
+        expect(requests).toHaveLength(1)
+        expect(JSON.parse(requests[0].body)).toEqual({ messages: [{role:'user', content:'test'}], api_key:'[REDACTED]' })
+    })
+
+    it('keeps ordinary provider arguments unchanged and identifies the registration without a request report', async () => {
+        await startFixture('plain-plugin', `
+            globalThis.rpcReady = risuai.addProvider('Plain', async arg => ({
+                success:true, content:JSON.stringify(arg)
+            }))
+        `)
+        const log = { generationId: crypto.randomUUID() }
+        const result = await mocks.providers.get('Plain')!({}, undefined, undefined, log)
+        expect(JSON.parse(result.content)).toEqual({ mode: 'v3' })
+        expect(log).toMatchObject({ provider: { name: 'Plain', plugin: 'plain-plugin', reportsRequests: false } })
+    })
+
     it('stays busy during a guest provider callback and during chat generation', async () => {
         const name = 'busy-provider'
         await startFixture(name, `

@@ -9,7 +9,7 @@
     import { ChevronRightIcon, User } from '@lucide/svelte';
     import { hubURL, isCharacterHasAssets } from 'src/ts/characterCards';
     import TextInput from '../UI/GUI/TextInput.svelte';
-    import { aiLawApplies, openURL, getFetchLogs } from 'src/ts/globalApi.svelte';
+    import { openURL, getFetchLogs } from 'src/ts/globalApi.svelte';
     import Button from '../UI/GUI/Button.svelte';
     import { XIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, CheckIcon } from "@lucide/svelte";
     import hljs from 'highlight.js/lib/core';
@@ -17,16 +17,14 @@
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
     import { language } from 'src/lang';
-    import { getFetchData } from 'src/ts/globalApi.svelte';
+    import GenerationInfo from './GenerationInfo.svelte';
     import { alertStore, selectedCharID } from "src/ts/stores.svelte";
-    import { tokenize } from "src/ts/tokenizer";
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import ModuleChatMenu from "../Setting/Pages/Module/ModuleChatMenu.svelte";
     import { ColorSchemeTypeStore } from "src/ts/gui/colorscheme";
     import Help from "./Help.svelte";
     import PluginPermissionDialog from "./PluginPermissionDialog.svelte";
     import { getChatBranches } from "src/ts/gui/branches";
-    import type { PromptTokenSource } from "src/ts/storage/database.svelte";
     import { translateStackTrace } from "../../ts/sourcemap";
     import { diagnosticInfo, formatErrorDetails } from "src/ts/diagnostics";
     import { isExpectedHubMessage } from "src/ts/storage/officialAccountMessage";
@@ -60,22 +58,6 @@
     let cardExportType2 = $state('')
     let cardLicense = $state('')
     let generationInfoMenuIndex = $state(0)
-    let tokenBreakdownOpen = $state(false)
-    const tokenBreakdownSources:PromptTokenSource[] = ['prompt', 'description', 'persona', 'lorebook', 'authorNote', 'memory', 'chat', 'postEverything', 'other']
-
-    function getTokenSourceLabel(source:PromptTokenSource){
-        switch(source){
-            case 'prompt': return language.prompt
-            case 'description': return language.formating.description
-            case 'persona': return language.formating.personaPrompt
-            case 'lorebook': return language.formating.lorebook
-            case 'authorNote': return language.formating.authorNote
-            case 'memory': return language.formating.memory
-            case 'chat': return language.Chat
-            case 'postEverything': return language.formating.postEverything
-            case 'other': return language.tokenBreakdownOther
-        }
-    }
     let branchHover:null|{
         x:number,
         y:number,
@@ -188,13 +170,6 @@
         }
     }
 
-    const beautifyJSON = (data:string) =>{
-        try {
-            return JSON.stringify(JSON.parse(data), null, 2)
-        } catch (error) {
-            return data
-        }
-    }
 </script>
 
 <svelte:window onkeydown={(event) => {
@@ -251,6 +226,10 @@
             dialog.onPluginPermissions?.(allowed);
             alertStore.set({ type: 'none', msg: '' });
         }} />
+    {/key}
+{:else if $alertStore.type === 'requestdata' && $alertGenerationInfoStore}
+    {#key $alertGenerationInfoStore}
+        <GenerationInfo info={$alertGenerationInfoStore} onclose={() => alertStore.set({ type: 'none', msg: '' })} />
     {/key}
 {:else if $alertStore.type !== 'none' &&  $alertStore.type !== 'toast' &&  $alertStore.type !== 'cardexport' && $alertStore.type !== 'branches' && $alertStore.type !== 'selectModule' && $alertStore.type !== 'pukmakkurit' && $alertStore.type !== 'requestlogs'}
     <div class="absolute w-full h-full z-modal bg-black/50 flex justify-center items-center" class:vis={ $alertStore.type === 'wait2'}>
@@ -465,162 +444,6 @@
                             {/if}
                     {/each}
                 </div>
-            {:else if $alertStore.type === 'requestdata'}
-                {#if aiLawApplies()}
-                <div class="mb-2">
-                    {language.generatedByAIDisclaimer}
-                </div>
-                {/if}
-                <div class="flex flex-wrap gap-2">
-                    <Button selected={generationInfoMenuIndex === 0} size="sm" onclick={() => {generationInfoMenuIndex = 0}}>
-                        {language.tokens}
-                    </Button>
-                    <Button selected={generationInfoMenuIndex === 1} size="sm" onclick={() => {generationInfoMenuIndex = 1}}>
-                        {language.metaData}
-                    </Button>
-                    <Button selected={generationInfoMenuIndex === 2} size="sm" onclick={() => {generationInfoMenuIndex = 2}}>
-                        {language.log}
-                    </Button>
-                    <Button selected={generationInfoMenuIndex === 3} size="sm" onclick={() => {generationInfoMenuIndex = 3}}>
-                        {language.prompt}
-                    </Button>
-                    <button class="ml-auto" onclick={() => {
-                        alertStore.set({
-                            type: 'none',
-                            msg: ''
-                        })
-                    }}>✖</button>
-                </div>
-                {#if generationInfoMenuIndex === 0}
-                    <div class="mt-4 flex justify-center w-full">
-                        <div class="w-32 h-32 border-darkborderc border-4 rounded-lg" style:background={
-                            `linear-gradient(0deg,
-                            rgb(59,130,246) 0%,
-                            rgb(59,130,246) ${($alertGenerationInfoStore.genInfo.inputTokens / $alertGenerationInfoStore.genInfo.maxContext) * 100}%,
-                            rgb(34 197 94) ${($alertGenerationInfoStore.genInfo.inputTokens / $alertGenerationInfoStore.genInfo.maxContext) * 100}%,
-                            rgb(34 197 94) ${(($alertGenerationInfoStore.genInfo.outputTokens + $alertGenerationInfoStore.genInfo.inputTokens) / $alertGenerationInfoStore.genInfo.maxContext) * 100}%,
-                            rgb(156 163 175) ${(($alertGenerationInfoStore.genInfo.outputTokens + $alertGenerationInfoStore.genInfo.inputTokens) / $alertGenerationInfoStore.genInfo.maxContext) * 100}%,
-                            rgb(156 163 175) 100%)`
-                        }>
-
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
-                        {#if $alertGenerationInfoStore.genInfo.tokenBreakdown}
-                            <button class="text-blue-500 flex items-center gap-1 text-left" aria-expanded={tokenBreakdownOpen} onclick={() => {tokenBreakdownOpen = !tokenBreakdownOpen}}>
-                                {language.inputTokens}
-                                <ChevronRightIcon size={16} class={"shrink-0 text-textcolor2 transition-transform " + (tokenBreakdownOpen ? "rotate-90" : "")} />
-                            </button>
-                        {:else}
-                            <span class="text-blue-500">{language.inputTokens}</span>
-                        {/if}
-                        <span class="text-blue-500 justify-self-end">{$alertGenerationInfoStore.genInfo.inputTokens ?? '?'} {language.tokens}</span>
-                        {#if tokenBreakdownOpen && $alertGenerationInfoStore.genInfo.tokenBreakdown}
-                            {#each tokenBreakdownSources as source}
-                                {#if $alertGenerationInfoStore.genInfo.tokenBreakdown[source]}
-                                    <span class="pl-4 text-sm text-textcolor2">{getTokenSourceLabel(source)}</span>
-                                    <span class="text-sm text-textcolor2 justify-self-end">{$alertGenerationInfoStore.genInfo.tokenBreakdown[source]} {language.tokens}</span>
-                                {/if}
-                            {/each}
-                        {/if}
-                        <span class="text-green-500">{language.outputTokens}</span>
-                        <span class="text-green-500 justify-self-end">{$alertGenerationInfoStore.genInfo.outputTokens ?? '?'} {language.tokens}</span>
-                        <span class="text-textcolor2">{language.maxContextSize}</span>
-                        <span class="text-textcolor2 justify-self-end">{$alertGenerationInfoStore.genInfo.maxContext ?? '?'} {language.tokens}</span>
-                    </div>
-                    <span class="text-textcolor2 text-sm">{language.tokenWarning}</span>
-                {/if}
-                {#if generationInfoMenuIndex === 1}
-                <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
-                    <span class="text-blue-500">{language.index}</span>
-                    <span class="text-blue-500 justify-self-end">{$alertGenerationInfoStore.idx}</span>
-                    <span class="text-amber-500">{language.model}</span>
-                    <span class="text-amber-500 justify-self-end">{$alertGenerationInfoStore.genInfo.model}</span>
-                    <span class="text-green-500">ID</span>
-                    <span class="text-green-500 justify-self-end">{$alertGenerationInfoStore.message.chatId ?? language.none}</span>
-                    <span class="text-red-500">{language.dialogs.generationId}</span>
-                    <span class="text-red-500 justify-self-end">{$alertGenerationInfoStore.genInfo.generationId}</span>
-                    <span class="text-cyan-500">{language.dialogs.speaker}</span>
-                    <span class="text-cyan-500 justify-self-end">{$alertGenerationInfoStore.message.saying}</span>
-                    <span class="text-purple-500">{language.dialogs.size}</span>
-                    <span class="text-purple-500 justify-self-end">{JSON.stringify($alertGenerationInfoStore.message).length} B</span>
-                    <span class="text-yellow-500">{language.dialogs.time}</span>
-                    <span class="text-yellow-500 justify-self-end">{(new Date($alertGenerationInfoStore.message.time ?? 0)).toLocaleString()}</span>
-                    {#if $alertGenerationInfoStore.genInfo.stageTiming}
-                        {@const stage1 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage1 ?? 0) / 1000).toFixed(1)))}
-                        {@const stage2 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage2 ?? 0) / 1000).toFixed(1)))}
-                        {@const stage3 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage3 ?? 0) / 1000).toFixed(1)))}
-                        {@const stage4 = parseFloat(((($alertGenerationInfoStore.genInfo.stageTiming.stage4 ?? 0) / 1000).toFixed(1)))}
-                        {@const totalRounded = (stage1 + stage2 + stage3 + stage4).toFixed(1)}
-                        <span class="text-textcolor2">{language.dialogs.timing}</span>
-                        <span class="text-textcolor2 justify-self-end">
-                            <span style="color: #60a5fa;">{stage1}</span> + 
-                            <span style="color: #db2777;">{stage2}</span> + 
-                            <span style="color: #34d399;">{stage3}</span> + 
-                            <span style="color: #8b5cf6;">{stage4}</span> = 
-                            <span class="text-textcolor font-bold">{totalRounded}s</span>
-                        </span>
-                    {/if}
-
-                    <span class="text-green-500">{language.tokens}</span>
-                    {#await tokenize($alertGenerationInfoStore.message.data)}
-                        <span class="text-green-500 justify-self-end">{language.loading}</span>
-                    {:then tokens} 
-                        <span class="text-green-500 justify-self-end">{tokens}</span>
-                    {/await}
-                </div>
-                {/if}
-                {#if generationInfoMenuIndex === 2}
-                    {#await getFetchData($alertStore.msg) then data} 
-                        {#if !data}
-                            <span class="text-textcolor text-lg mt-2">{language.errors.requestLogRemoved}</span>
-                            <span class="text-gray-500">{language.errors.requestLogRemovedDesc}</span>
-                        {:else}
-                            <h1 class="text-2xl font-bold my-4">URL</h1>
-                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{data.url}</code>
-                            <h1 class="text-2xl font-bold my-4">{language.dialogs.body}</h1>
-                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.body)}</code>
-                            <h1 class="text-2xl font-bold my-4">{language.dialogs.response}</h1>
-                            <code class="text-textcolor border border-darkborderc p-2 rounded-md whitespace-pre-wrap">{beautifyJSON(data.response)}</code>
-                        {/if}
-                    {/await}
-                {/if}
-                {#if generationInfoMenuIndex === 3}
-                    {#if Object.keys($alertGenerationInfoStore.message.promptInfo || {}).length === 0}
-                        <div class="text-textcolor text-lg mt-2">{language.promptInfoEmptyMessage}</div>
-                    {:else}
-                        <div class="grid grid-cols-2 gap-y-2 gap-x-4 mt-4">
-                            <span class="text-blue-500">{language.dialogs.presetName}</span>
-                            <span class="text-blue-500 justify-self-end">{$alertGenerationInfoStore.message.promptInfo.promptName}</span>
-                            <span class="text-purple-500">{language.dialogs.toggles}</span>
-                            <div class="col-span-2 max-h-32 overflow-y-auto border border-stone-500 rounded-sm p-2 bg-gray-900">
-                                {#if $alertGenerationInfoStore.message.promptInfo.promptToggles.length === 0}
-                                    <div class="text-gray-500 italic text-center py-4">{language.promptInfoEmptyToggle}</div>
-                                {:else}
-                                    <div class="grid grid-cols-2 gap-y-2 gap-x-4">
-                                        {#each $alertGenerationInfoStore.message.promptInfo.promptToggles as toggle}
-                                        <span class="text-gray-200 truncate">{toggle.key}</span>
-                                        <span class="text-gray-200 justify-self-end truncate">{toggle.value}</span>
-                                        {/each}
-                                    </div>
-                                {/if}
-                            </div>
-                            <span class="text-red-500">{language.dialogs.promptText}</span>
-                            <div class="col-span-2 max-h-80 overflow-y-auto border border-stone-500 rounded-sm p-4 bg-gray-900">
-                                {#if !$alertGenerationInfoStore.message.promptInfo.promptText}
-                                    <div class="text-gray-500 italic text-center py-4">{language.promptInfoEmptyText}</div>
-                                {:else}
-                                    {#each $alertGenerationInfoStore.message.promptInfo.promptText as block}
-                                        <div class="mb-2">
-                                            <div class="font-bold text-gray-600">{block.role}</div>
-                                            <pre class="whitespace-pre-wrap text-sm text-gray-200 bg-stone-900 p-2 rounded-sm border border-stone-500">{block.content}</pre>
-                                        </div>
-                                    {/each}
-                                {/if}
-                            </div>
-                        </div>
-                    {/if}
-                {/if}
             {:else if $alertStore.type === 'hypaV2'}
                 <div class="flex flex-wrap gap-2 mb-4 max-w-full w-124">
                     <Button selected={generationInfoMenuIndex === 0} size="sm" onclick={() => {generationInfoMenuIndex = 0}}>

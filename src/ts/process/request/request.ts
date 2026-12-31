@@ -3,6 +3,7 @@ import { Ollama } from 'ollama/dist/browser.mjs';
 import { createRequestAbortScope } from '../../network/requestAbortScope';
 import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
+import { rememberRequestBody } from "../../network/generationRequests";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { pluginProcess, pluginV2, type PluginV2ProviderResult } from "../../plugins/plugins.svelte";
@@ -41,6 +42,7 @@ export interface OutputPluginDispatch {
 }
 
 interface requestDataArgument{
+    providerLog?: import('../../network/generationRequests').ProviderLogContext
     formated: OpenAIChat[]
     bias: {[key:number]:number}
     biasString?: [string,number][]
@@ -153,7 +155,7 @@ function normalizeFetchHeaders(headers?: HeadersInit): { [key: string]: string }
     return headers as { [key: string]: string }
 }
 
-async function ollamaCloudFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+async function ollamaCloudFetch(input: RequestInfo | URL, init: RequestInit = {}, chatId?: string): Promise<Response> {
     const url = input instanceof Request ? input.url : input.toString()
     const method = (init.method ?? (input instanceof Request ? input.method : 'GET')) as 'POST' | 'GET' | 'PUT' | 'DELETE'
     const headers = normalizeFetchHeaders(init.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -165,6 +167,7 @@ async function ollamaCloudFetch(input: RequestInfo | URL, init: RequestInit = {}
         method,
         signal: init.signal as AbortSignal,
         interceptor: 'ollama_sdk',
+        chatId,
     })
 
     return normalizeOllamaStreamResponse(response)
@@ -324,6 +327,7 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
             
     
             if (beforePlugin) abortSignal.throwIfAborted()
+            if (arg.providerLog) delete arg.providerLog.provider
             da = await requestChatDataMain({
                 ...arg,
                 staticModel: fallBackModels[fallbackIndex],
@@ -815,7 +819,9 @@ async function requestOobaLegacy(arg:RequestDataArgumentExtended):Promise<reques
                     readed += json.text
                     controller.enqueue({ "0": readed })
                 };
-                oobaboogaSocket.send(JSON.stringify(bodyTemplate));
+                const payload = JSON.stringify(bodyTemplate)
+                oobaboogaSocket.send(payload)
+                rememberRequestBody(arg.chatId, payload)
             },
             cancel(){
                 ended = true
@@ -986,7 +992,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended, beforePlugin?: () 
             'frequency_penalty','min_p','presence_penalty','repetition_penalty','top_k','top_p','temperature'
         ], {}, arg.mode, {
             modelId: arg.aiModel
-        }) as any, arg.abortSignal, beforePlugin)) : await pluginProcess({
+        }) as any, arg.abortSignal, beforePlugin, arg.providerLog)) : await pluginProcess({
             bias: bias,
             prompt_chat: formated,
             temperature: (db.temperature / 100),
@@ -1292,7 +1298,11 @@ async function requestOllama(arg:RequestDataArgumentExtended):Promise<requestDat
     const ollama = new Ollama({
         host: isCloud ? 'https://ollama.com' : db.ollamaURL,
         headers: Object.keys(customHeaders).length > 0 ? customHeaders : undefined,
-        fetch: requestScope.fetch(isCloud ? ollamaCloudFetch : fetch),
+        fetch: requestScope.fetch((input, init) => {
+            if (isCloud) return ollamaCloudFetch(input, init, arg.chatId)
+            if (typeof init?.body === 'string') rememberRequestBody(arg.chatId, init.body)
+            return fetch(input, init)
+        }),
     })
 
     if (!arg.useStreaming) {
@@ -1455,6 +1465,7 @@ async function requestCohere(arg:RequestDataArgumentExtended):Promise<requestDat
     }
 
     const res = await globalFetch(arg.customURL ?? 'https://api.cohere.com/v1/chat', {
+        chatId: arg.chatId,
         method: "POST",
         headers: headers,
         body: body,
@@ -1538,8 +1549,10 @@ async function requestHorde(arg:RequestDataArgumentExtended):Promise<requestData
 
     let finalBody = applyAdditionalParameters(argument, headers, getAdditionalParameters(arg.aiModel))
 
+    const payload = JSON.stringify(finalBody)
+    rememberRequestBody(arg.chatId, payload)
     const da = await fetch("https://stablehorde.net/api/v2/generate/text/async", {
-        body: JSON.stringify(finalBody),
+        body: payload,
         method: "POST",
         headers: headers,
         signal: abortSignal

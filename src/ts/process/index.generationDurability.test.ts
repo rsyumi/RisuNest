@@ -423,6 +423,23 @@ describe('sendChat generation durability control flow', () => {
         expect(second).toHaveBeenCalledWith(expect.objectContaining({ characterIndex: 0, chatIndex: 0 }))
     })
 
+    it('keeps the provider identity on the response without storing the request body', async () => {
+        const provider = { name: 'Registered', plugin: 'Example', modelId: 'actual', reportsRequests: true }
+        harness.requestChatData.mockImplementationOnce(async (...args) => {
+            const request = (args as unknown[])[0] as { providerLog: import('../network/generationRequests').ProviderLogContext }
+            request.providerLog.provider = provider
+            const { rememberRequestBody } = await import('../network/generationRequests')
+            rememberRequestBody(request.providerLog.generationId, '{"prompt":"transient input"}')
+            return success('Response')
+        })
+        await expect(sendChat()).resolves.toBe(true)
+        const message = harness.DBState.db.characters[0].chats[0].message.at(-1)
+        expect(message.generationInfo.pluginProvider).toEqual(provider)
+        expect(JSON.stringify(message)).not.toContain('transient input')
+        const { requestsForGeneration } = await import('../network/generationRequests')
+        expect(requestsForGeneration(message.generationInfo.generationId)[0].body).toContain('transient input')
+    })
+
     it('acknowledges a non-streaming response before notification', async () => {
         const acknowledgement = deferred()
         harness.acknowledge.mockImplementationOnce(async () => {

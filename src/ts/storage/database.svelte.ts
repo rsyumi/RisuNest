@@ -1967,6 +1967,7 @@ export interface Message{
 }
 
 export interface MessageGenerationInfo{
+    pluginProvider?: import('../network/generationRequests').PluginGeneration
     model?: string
     generationId?: string
     inputTokens?: number

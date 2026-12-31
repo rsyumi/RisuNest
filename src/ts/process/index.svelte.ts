@@ -14,6 +14,8 @@ import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, encodeWithTokenizer, tokenize, tokenizeNum } from "../tokenizer";
 import { getPromptTokenBreakdown, matchSourcesAfterEdit } from "./tokenBreakdown";
 import { unescapeBiasText } from "../parser/cbsSyntax";
+import { getGlobalChatVar } from "../parser/chatVar.svelte";
+import { currentToggleDefinitions } from "../toggleDefinitions";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -43,7 +45,7 @@ import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
 import { getModelInfo, LLMFlags } from "../model/modellist";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
-import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
+import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { dispatchChatOutputListeners } from '../plugins/pluginChatOutputListeners'
@@ -1395,11 +1397,16 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         const appliedPresetId = getEffectivePresetId(DBState.db)
         initialPresetNameForPromptInfo = (DBState.db.botPresets.find(preset => preset?.id === appliedPresetId)
             ?? DBState.db.botPresets[DBState.db.botPresetsId])?.name ?? ''
-        initialPromptTogglesForPromptInfo = parseToggleSyntax(DBState.db.customPromptTemplateToggle + getModuleToggles())
+        initialPromptTogglesForPromptInfo = parseToggleSyntax(currentToggleDefinitions())
             .flatMap(toggle => {
-                const raw = DBState.db.globalChatVariables[`toggle_${toggle.key}`]
-                if (toggle.type === 'select' || toggle.type === 'text') {
-                    return [{ key: toggle.value, value: toggle.options[raw] }];
+                // The value the prompt reads: the chat's own value, then the global one, then the default.
+                const raw = getGlobalChatVar(`toggle_${toggle.key}`)
+                if (toggle.type === 'select') {
+                    const value = toggle.options[raw]
+                    return typeof value === 'string' ? [{ key: toggle.value, value }] : []
+                }
+                if (toggle.type === 'text' || toggle.type === 'textarea') {
+                    return raw && raw !== 'null' ? [{ key: toggle.value, value: raw }] : []
                 }
                 if (raw === '1') {
                     return [{ key: toggle.value, value: 'ON' }];
@@ -3023,6 +3030,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         },
     })
     let req: Awaited<ReturnType<typeof requestChatData>>
+    const providerLog: import('../network/generationRequests').ProviderLogContext = { generationId }
     lifecycle.enterDiagnosticPhase('awaiting-provider')
     waitingAnswers.add(abortSignal)
     try {
@@ -3034,6 +3042,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             bias: {},
             continue: arg.continue,
             chatId: generationId,
+            providerLog,
             chatSessionId: currentChat.id,
             imageResponse: DBState.db.outputImageModal,
             previewBody: arg.previewPrompt,
@@ -3064,6 +3073,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         generationInfo.model = getGenerationModelString(req.model)
         console.log(generationInfo.model, req.model)
     }
+    if (providerLog.provider) generationInfo.pluginProvider = { ...providerLog.provider }
 
     if(arg.previewPrompt && req.type === 'success'){
         previewBody = req.result
@@ -3292,6 +3302,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             ...message,
             generationInfo: {
                 ...message.generationInfo,
+                ...(providerLog.provider && { pluginProvider: { ...providerLog.provider } }),
                 stageTiming: {
                     ...message.generationInfo?.stageTiming,
                     stage3: stageTimings.stage3Duration,
