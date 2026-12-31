@@ -84,6 +84,7 @@ vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/
 
 import { pluginV2 } from 'src/ts/plugins/plugins.svelte'
 import { runTrigger } from 'src/ts/process/triggers'
+import { language } from 'src/lang'
 import { requestChatData } from '../request'
 
 function request(signal?: AbortSignal) {
@@ -204,10 +205,12 @@ describe('retries of a request', () => {
             return banned
         })
 
-        const res = await request(abort.signal)
+        const systemLanguage = vi.spyOn(navigator, 'language', 'get').mockReturnValue('ko-KR')
+
+        const res = await request(abort.signal).finally(() => systemLanguage.mockRestore())
 
         expect(mocks.provider).toHaveBeenCalledTimes(requestRetrys + 1)
-        expect(res).toMatchObject({ type: 'fail' })
+        expect(res).toMatchObject({ type: 'fail', result: language.bannedCharacterset('Cyrillic') })
     })
 
     it('move on to the next fallback model when a model keeps replying with a banned character', async () => {

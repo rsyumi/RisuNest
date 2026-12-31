@@ -1,7 +1,7 @@
 import { pluginStartupGate } from '../../plugins/pluginStartupGate'
 import { Ollama } from 'ollama/dist/browser.mjs';
 import { createRequestAbortScope } from '../../network/requestAbortScope';
-import { language } from "../../../lang";
+import { currentLocale, language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { rememberRequestBody } from "../../network/generationRequests";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
@@ -367,7 +367,7 @@ async function requestChatDataUnderHold(arg:requestDataArgument, model:ModelMode
                         // A failed attempt, so the retry limit and the fallback models apply.
                         da = {
                             type: 'fail',
-                            result: language.bannedCharacterset(new Intl.DisplayNames([navigator.language, 'en'], { type: 'script' }).of(set)),
+                            result: language.bannedCharacterset(new Intl.DisplayNames([currentLocale()], { type: 'script' }).of(set)),
                             model: da.model
                         }
                         break

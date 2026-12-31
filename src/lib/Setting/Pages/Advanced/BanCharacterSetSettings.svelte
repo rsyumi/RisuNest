@@ -1,6 +1,6 @@
 <script lang="ts">
     import { DBState } from 'src/ts/stores.svelte';
-    import { language } from "src/lang";
+    import { currentLocale, language } from "src/lang";
     import Button from "src/lib/UI/GUI/Button.svelte";
     import Accordion from "src/lib/UI/Accordion.svelte";
 
@@ -26,7 +26,7 @@
                 DBState.db.banCharacterset.push(set)
             }
         }}>
-            {new Intl.DisplayNames([navigator.language,'en'], { type: 'script' }).of(set)} ({characterSetsPreview[set]})
+            {new Intl.DisplayNames([currentLocale()], { type: 'script' }).of(set)} ({characterSetsPreview[set]})
         </Button>
     {/each}
 </Accordion>
