@@ -4410,7 +4410,7 @@ dependencies = [
 
 [[package]]
 name = "risunest"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "aes",
  "async-trait",
@@ -4591,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "risunest-sync-server"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "async-trait",
  "axum",

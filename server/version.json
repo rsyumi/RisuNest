@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
+  "version": "1.2.1",
   "compatibility": {
     "protocolId": "risunest-sync/v1",
     "storeFormatId": "risunest-sync-store/v1",
