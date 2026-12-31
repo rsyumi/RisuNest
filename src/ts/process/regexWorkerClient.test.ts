@@ -71,7 +71,7 @@ function executePlan(executor: RegexExecutor, plan: RegexExecutionPlan, input: s
     return executor.execute(plan, input, parse, async (entry, value, runner) => {
         const result = await runner.scriptOperation({ kind: 'replace', pattern: entry.dynamicPattern ? parse(entry.pattern) : entry.pattern,
             input: value, flags: entry.flags, replacement: entry.replacement }, JSON.stringify(entry.script))
-        return parse(result)
+        return result === value ? value : parse(result)
     })
 }
 
@@ -143,22 +143,21 @@ describe('bounded regex execution through the real Worker handler', () => {
         expect(inputs).toEqual(expectedInputs)
     })
 
-    it('discards speculative replacement and errors when an earlier parse changes the input', async () => {
-        const plan = continuationPlan([['absent', 'unused'], ['x', 'wrong'], ['[', 'invalid'], ['y', 'correct']])
+    it('uses the parsed replacement for later rules and reports their errors once', async () => {
+        const plan = continuationPlan([['start', 'x'], ['x', 'wrong'], ['[', 'invalid'], ['y', 'correct']])
         const parse = (value: string) => value === 'x' ? 'y' : value
         const executor = new RegexExecutor({ worker: true, client: new RegexWorkerClient(() => new InMemoryWorker()) })
-        const result = await executePlan(executor, plan, 'x', parse)
+        const result = await executePlan(executor, plan, 'start', parse)
         expect(result.data).toBe('correct')
         expect(result.errors.map((error) => error.sourceIndex)).toEqual([2])
     })
 
-    it('parses every plain rule and only matching conditional rules, including unchanged replacements', async () => {
-        const plan = continuationPlan([['missing', 'x'], ['missing', 'x', 'g<unknown>'], ['a', '$&', 'g<unknown>'], ['a', 'b']])
-        let calls = 0
+    it('parses only changed replacements for plain and conditional rules', async () => {
+        const plan = continuationPlan([['missing', 'x'], ['missing', 'x', 'g<unknown>'], ['a', '$&'], ['a', '$&', 'g<unknown>'], ['a', 'b'], ['c', 'd', 'g<unknown>']])
         const executor = new RegexExecutor({ worker: true, client: new RegexWorkerClient(() => new InMemoryWorker()) })
-        const result = await executePlan(executor, plan, 'a', (value) => { calls++; return value })
-        expect(result.data).toBe('b')
-        expect(calls).toBe(3)
+        const parse = (value: string) => value === 'b' ? 'c' : value === 'd' ? 'done' : 'unexpected parse'
+        expect((await executePlan(executor, plan, 'a', parse)).data).toBe('done')
+        expect(executeRegexPlanSync(plan, 'a', parse).data).toBe('done')
     })
 
     it.each(['g', 'y', 'gy', 'i'])('avoids a separate match search for ordinary %s replacements', async flags => {
@@ -637,7 +636,7 @@ describe('compiled display checkpoints through the real Worker', () => {
         expect(worker.requests.at(-1)).toEqual({ type: 'release' })
     })
 
-    it.each(['hello {{unknownmacro}}', 'hello <user>', '```\n{{ x }}\n```'])('batches remaining unchanged unsupported checkpoints for %s', async (input) => {
+    it.each(['hello {{unknownmacro}}', 'hello <user>', '```\n{{ x }}\n```'])('leaves unsupported CBS untouched when no rule changes %s', async (input) => {
         const worker = new InMemoryWorker()
         let projections = 0
         const executor = new RegexExecutor({ worker: true, skipPlainCbs: true, client: new RegexWorkerClient(() => worker),
@@ -647,11 +646,9 @@ describe('compiled display checkpoints through the real Worker', () => {
             ['missing', '{{getvar::value}}'],
             ...Array.from({ length: 7 }, (_, index): [string, string] => ['missing' + index, 'unused']),
         ])
-        let calls = 0
-        const result = await executePlan(executor, plan, input, source => { calls++; return source })
+        const result = await executePlan(executor, plan, input, () => { throw new Error('Unexpected CBS evaluation') })
         expect(result.data).toBe(input)
-        expect(calls).toBe(8)
-        expect(worker.requests.filter(request => request.type === 'execute')).toHaveLength(2)
+        expect(worker.requests.filter(request => request.type === 'execute')).toHaveLength(1)
         expect(projections).toBe(1)
     })
 
@@ -701,7 +698,7 @@ describe('compiled display checkpoints through the real Worker', () => {
         { name: 'plain prefix', value: 'unused', rules: [['a', 'b'], ['b', 'c{{boom}}'], ['b', 'done']], expected: 'done', hostInput: undefined },
         { name: 'empty prefix', value: 'unused', rules: [['a', ''], ['^$', '{{boom}}'], ['^$', 'done']], expected: 'done', hostInput: undefined },
         { name: 'compiled prefix', value: 'b', rules: [['a', '{{getvar::value}}'], ['b', 'c{{boom}}'], ['b', 'done']], expected: 'done', hostInput: undefined },
-        { name: 'unchanged checkpoint after compiled output', value: '{{boom}}', rules: [['a', '{{getvar::value}}'], ['absent', 'unused'], ['boom', 'done']], expected: '{{done}}', hostInput: undefined },
+        { name: 'nested CBS failure', value: '{{boom}}', rules: [['a', 'b'], ['b', '{{getvar::value}}'], ['b', 'done']], expected: 'done', hostInput: undefined },
         { name: 'host boundary after compiled output', value: 'b', rules: [['a', '{{getvar::value}}'], ['b', '@@host'], ['c', 'd{{boom}}'], ['c', 'done']], expected: 'done', hostInput: 'b' },
     ])('restores only the failing rule input after a $name', async ({ value, rules, expected, hostInput }) => {
         const plan = continuationPlan(rules as [string, string][])
@@ -712,6 +709,7 @@ describe('compiled display checkpoints through the real Worker', () => {
         const failures: string[] = []
         const hostInputs: string[] = []
         const result = await executor.execute(plan, 'a', (source, ruleInput) => {
+            source = source.replace('{{getvar::value}}', value)
             if (source.includes('{{boom}}')) { failures.push(source); return ruleInput }
             return source
         }, async (_entry, input) => { hostInputs.push(input); return 'c' })
@@ -722,7 +720,6 @@ describe('compiled display checkpoints through the real Worker', () => {
 
     it('keeps fallback effects, conditional parsing, live reads and later host rules in order', async () => {
         let value = '{{unknown}}'
-        let unchanged = 0
         const reads: string[] = []
         const events: string[] = []
         const worker = new InMemoryWorker()
@@ -734,13 +731,13 @@ describe('compiled display checkpoints through the real Worker', () => {
             ['unknown', '$&', 'g<unknown>'], ['unknown', 'wrong'], ['[', 'invalid'], ['live', '@@host'], ['after', '{{getvar::value}}'],
         ])
         const result = await executor.execute(plan, 'x', source => {
-            if (source === '{{unknown}}') { events.push('effect'); value = 'fresh'; return ++unchanged === 1 ? source : 'live' }
-            if (source === '{{getvar::value}}') { reads.push('value'); return value }
+            if (source === '{{getvar::value}}') { reads.push('value'); source = value }
+            if (source === '{{unknown}}') { events.push('effect'); value = 'fresh'; return 'live' }
             return source
         }, async (_entry, input) => { events.push('host:' + input); return 'after' })
         expect(result.data).toBe('fresh')
         expect(result.errors.map(error => error.sourceIndex)).toEqual([5])
-        expect(events).toEqual(['effect', 'effect', 'host:live'])
+        expect(events).toEqual(['effect', 'host:live'])
         expect(reads).toEqual(['value', 'value'])
         const next = await executePlan(executor, continuationPlan([['x', '{{getvar::value}}']]), 'x', () => { throw new Error('Compilation must reset per invocation') })
         expect(next.data).toBe('fresh')
@@ -769,7 +766,7 @@ describe('compiled display checkpoints through the real Worker', () => {
         expect(effects).toBe(1)
     })
 
-    it('stops unchanged unsupported checkpoints before a later replacement can erase their effects', async () => {
+    it('hands the original replacement to the host when compiled output needs another pass', async () => {
         const plan = continuationPlan([
             ['x', '{{getvar::value}}'],
             ['absent', 'unused'],
@@ -781,7 +778,7 @@ describe('compiled display checkpoints through the real Worker', () => {
         })
         let effects = 0
         const result = await executePlan(executor, plan, 'x', (source) => {
-            expect(source).toBe('{{effect}}')
+            expect(source).toBe('{{getvar::value}}')
             effects++
             return 'effect'
         })

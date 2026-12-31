@@ -13,7 +13,6 @@ interface CompiledEntry {
     regex?: RegExp
     compileError?: string
     host?: boolean
-    conditional?: boolean
 }
 
 function errorMessage(error: unknown): string {
@@ -69,9 +68,8 @@ export function createRegexWorkerMessageHandler(
                 replacement,
                 flags,
                 host,
-                conditional,
             ]) => {
-                const entry: CompiledEntry = { sourceIndex, pattern, replacement, host, conditional }
+                const entry: CompiledEntry = { sourceIndex, pattern, replacement, host }
                 if (pattern !== '' && !host) {
                     try {
                         entry.regex = new RegExp(pattern, flags)
@@ -100,12 +98,9 @@ export function createRegexWorkerMessageHandler(
         }
         const input = request.reuseInput ? retainedInput! : request.input
         let data = input
-        let needsParse = !request.continuation?.skipPlainCbs || hasCbsSyntax(data)
         const errors: [sourceIndex: number, message: string][] = []
-        const steps: { index: number, matched: boolean }[] = []
         const cbsReads = new Set<string>()
         let checkpointInput: string | undefined
-        let unchangedCbsFallback = false
         let nextIndex = request.continuation?.start ?? 0
         const end = request.continuation?.end ?? registeredEntries.length
         for (; nextIndex < end; nextIndex++) {
@@ -123,46 +118,25 @@ export function createRegexWorkerMessageHandler(
                     throw new Error('Regex Worker entry was not compiled')
                 }
                 entry.regex.lastIndex = 0
-                // Only conditional rules need a separate match result before replacement.
-                const matched = !entry.conditional || entry.regex.test(data)
-                entry.regex.lastIndex = 0
-                const replaced = matched ? data.replace(entry.regex, entry.replacement) : data
-                if (request.continuation?.multiPassCbs && replaced === data) continue
-                if (request.continuation && request.cbsContext && displayCbs) {
-                    if (entry.conditional && !matched) {
-                        data = replaced
-                        continue
-                    }
+                const replaced = data.replace(entry.regex, entry.replacement)
+                if (replaced === data) continue
+                if (!request.continuation || (request.continuation.skipPlainCbs && !hasCbsSyntax(replaced))) {
+                    data = replaced
+                    continue
+                }
+                if (request.cbsContext && displayCbs) {
                     const parsed = displayCbs.evaluate(replaced, request.cbsContext)
-                    // Return the original replacement to the host when it needs another pass.
-                    if (parsed && !(request.continuation.multiPassCbs && hasCbsSyntax(parsed.data))) {
+                    if (parsed && !hasCbsSyntax(parsed.data)) {
                         data = parsed.data
                         for (const key of parsed.reads) cbsReads.add(key)
                         continue
                     }
-                    // Stop at this exact checkpoint, including unchanged regex output.
-                    checkpointInput = data
-                    unchangedCbsFallback = replaced === data
-                    data = replaced
-                    steps.push({ index: nextIndex, matched })
-                    nextIndex++
-                    break
                 }
-                if (request.continuation?.skipPlainCbs) {
-                    if (replaced !== data) needsParse = hasCbsSyntax(replaced)
-                    if (!needsParse) {
-                        data = replaced
-                        continue
-                    }
-                }
-                steps.push({ index: nextIndex, matched })
-                if (request.continuation && replaced !== data) {
-                    checkpointInput = data
-                    data = replaced
-                    nextIndex++
-                    break
-                }
+                // The host must start with the original replacement for the full CBS pass budget.
+                checkpointInput = data
                 data = replaced
+                nextIndex++
+                break
             }
             catch (error) {
                 errors.push([entry.sourceIndex, errorMessage(error)])
@@ -171,10 +145,9 @@ export function createRegexWorkerMessageHandler(
 
         retainedInput = request.continuation ? data : undefined
         respond({ type: 'result', id: request.id, data, errors,
-            ...(request.continuation ? { steps, nextIndex } : {}),
+            ...(request.continuation ? { nextIndex, needsParse: checkpointInput !== undefined } : {}),
             ...(request.cbsContext ? { cbsReads: [...cbsReads] } : {}),
             ...(checkpointInput !== undefined && checkpointInput !== input ? { checkpointInput } : {}),
-            ...(unchangedCbsFallback ? { unchangedCbsFallback: true } : {}),
         })
     }
 }

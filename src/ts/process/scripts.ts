@@ -1,7 +1,7 @@
 import { get } from "svelte/store";
 import { planChatParserHistory } from '../chatParserHistory';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
-import { hasCbsSyntax } from '../parser/cbsSyntax';
+import { runScriptCbsPasses } from '../parser/cbsSyntax';
 import { Mutex } from '../mutex';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { type Chat, type character, type customscript, type Database, type loreBook, getDatabase, getCurrentCharacter, getCurrentChat } from "../storage/database.svelte";
@@ -212,8 +212,6 @@ function getScriptCache(hash:string){
 export function resetScriptCache(){
     processScriptCache = createScriptCache()
 }
-
-const MAX_SCRIPT_CBS_PASSES = 5
 
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
     'previouscharchat', 'lastcharmessage', 'previoususerchat', 'lastusermessage',
@@ -889,16 +887,13 @@ async function applyScriptRegex(
                 }
                 : undefined,
         }))
-    const parseScriptCbs = async (value: string, initial = false) => {
-        for (let pass = 0; pass < MAX_SCRIPT_CBS_PASSES; pass++) {
-            if (prepareHistory && (!initial || pass > 0)) await prepareFor(value)
-            const next = parseCbs(value)
-            preparedHistory?.assertComplete()
-            if (next === value || !hasCbsSyntax(next)) return next
-            value = next
-        }
-        return value
+    const parsePass = (value: string) => {
+        const next = parseCbs(value)
+        preparedHistory?.assertComplete()
+        return next
     }
+    const parseScriptCbs = (value: string, initial = false) =>
+        runScriptCbsPasses(value, parsePass, prepareHistory ? prepareFor : undefined, initial)
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner
     let pendingEmotions: [string, string, number][] | undefined
@@ -981,7 +976,6 @@ async function applyScriptRegex(
     }
 
     const executor = new RegexExecutor({
-        multiPassCbs: true,
         skipPlainCbs: !prepareHistory,
         displayCbs: mode === 'editdisplay' && !prepareHistory ? {
             project: (keys) => recordChatVariableReads({ note() {}, markUntracked() {} }, () =>

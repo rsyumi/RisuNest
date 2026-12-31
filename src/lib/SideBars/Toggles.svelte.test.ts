@@ -15,7 +15,7 @@ const toggleBind = vi.hoisted(() => ({
 
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
-    return { DBState, selectedCharID: writable(0) }
+    return { DBState, selectedCharID: writable(0), selIdState: { selId: 0 } }
 })
 vi.mock('src/ts/storage/database.svelte', () => ({
     getCurrentChat: () => DBState.db.characters[0].chats[DBState.db.characters[0].chatPage],
@@ -178,6 +178,20 @@ it('tints toggles whose value differs from the chat binding unless binding is di
     DBState.db.disableToggleBinding = true
     await tick()
     expect(row().classList.contains('bg-draculared/15')).toBe(false)
+})
+
+it('shows the first option for an unset bound select without saving a value or marking it dirty', async () => {
+    syntax.type = 'select'
+    DBState.db.customPromptTemplateToggle = 'example=Mode=select=A,B'
+    DBState.db.globalChatVariables = {}
+    chat().savedToggleValues = {}
+    await tick()
+    const select = document.querySelector('select')!
+    expect(select.value).toBe('0')
+    expect(select.selectedOptions[0].textContent).toBe('A')
+    expect(select.closest('div.w-full')?.classList.contains('bg-draculared/15')).toBe(false)
+    expect(chat().savedToggleValues).toEqual({})
+    expect(DBState.db.globalChatVariables).toEqual({})
 })
 
 it.each(['toggle', 'select', 'text'])('stages a bound %s input without changing applied or saved values', async type => {

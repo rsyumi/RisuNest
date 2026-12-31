@@ -138,6 +138,37 @@ export function fullScreenshotRange(totalTurns: number): ScreenshotRange {
     return Object.freeze({ start: 1, end: totalTurns })
 }
 
+export function snapshotChatParserDatabase(db: Database, source: character, chat: Chat): Database {
+    const character = snapshotChatScreenshotCharacter(source, chat, db.authorNotePresets)
+    return {
+        characters: [character],
+        mainPrompt: db.mainPrompt,
+        jailbreak: db.jailbreak,
+        globalNote: db.globalNote,
+        jailbreakToggle: db.jailbreakToggle,
+        maxContext: db.maxContext,
+        aiModel: db.aiModel,
+        subModel: db.subModel,
+        language: db.language,
+        promptTemplate: db.promptTemplate,
+        customPromptTemplateToggle: db.customPromptTemplateToggle,
+        translatorType: db.translatorType,
+        translator: db.translator,
+        translatorInputLanguage: db.translatorInputLanguage,
+        translatorPrompt: db.translatorPrompt,
+        translatorMaxResponse: db.translatorMaxResponse,
+        translatorPresets: db.translatorPresets,
+        translatorPresetId: db.translatorPresetId,
+        htmlTranslation: db.htmlTranslation,
+        combineTranslation: db.combineTranslation,
+        playMessageOnTranslateEnd: db.playMessageOnTranslateEnd,
+        useExperimentalGoogleTranslator: db.useExperimentalGoogleTranslator,
+        noWaitForTranslate: db.noWaitForTranslate,
+        deeplOptions: db.deeplOptions,
+        deeplXOptions: db.deeplXOptions,
+    } as Database
+}
+
 /** The captured chat keeps the author's note it reads now, so parsing it needs no preset list. */
 export function snapshotChatScreenshotCharacter(
     source: character,
@@ -172,6 +203,7 @@ export function snapshotChatScreenshotCharacter(
         virtualscript: source.virtualscript,
         globalLore: source.globalLore ?? [],
         defaultVariables: source.defaultVariables ?? '',
+        customModuleToggle: source.customModuleToggle,
         additionalAssets: source.additionalAssets ?? [],
         emotionImages: source.emotionImages ?? [],
         prebuiltAssetStyle: source.prebuiltAssetStyle ?? '',

@@ -156,7 +156,7 @@ vi.mock('./regexWorkerClient', async (importOriginal) => {
                     throw mocks.state.workerFailure
                 }
                 return { data: mocks.state.workerData, errors: mocks.state.workerErrors,
-                    steps: [{ index: options.continuation.start, matched: true }], nextIndex: options.continuation.start + 1 }
+                    needsParse: true, nextIndex: options.continuation.start + 1 }
             },
         }),
     }

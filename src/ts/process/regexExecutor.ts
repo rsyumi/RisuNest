@@ -51,7 +51,6 @@ async function runExclusive<T>(signal: AbortSignal | undefined, action: () => Pr
 export interface RegexExecutorOptions {
     // Only callers whose parse callback is identity on CBS-free text may opt in.
     skipPlainCbs?: boolean
-    multiPassCbs?: boolean
     displayCbs?: { project(keys: readonly string[]): DisplayCbsContext | undefined, record(reads: readonly string[]): void }
     signal?: AbortSignal
     scope?: RegexTimeoutScope
@@ -229,10 +228,10 @@ export class RegexExecutor {
                                 ? this.options.displayCbs?.project(plan.displayCbs.keys) : undefined
                             return this.client.execute(plan, data, {
                                 timeoutMs, signal: this.options.signal,
-                                continuation: { start: index, end, skipPlainCbs, multiPassCbs: this.options.multiPassCbs },
+                                continuation: { start: index, end, skipPlainCbs },
                                 ...(cbsContext ? { cbsContext } : {}),
                             })
-                        }, () => ({ data, errors: [], nextIndex: index, steps: [] }))
+                        }, () => ({ data, errors: [], nextIndex: index }))
                     } catch (error) {
                         if (!(error instanceof RegexExecutionTimeoutError)) throw error
                         // The Worker names each rule before running it. The rules before that
@@ -253,28 +252,9 @@ export class RegexExecutor {
                         }
                     }
                     if (result.cbsReads) this.options.displayCbs?.record(result.cbsReads)
-                    const next = result.nextIndex!
-                    let replayChanged = false
-                    for (const step of result.steps!) {
-                        const current = plan.entries[step.index]
-                        const before = step.index === next - 1 ? result.data : data
-                        if (current.actions.length === 0 || step.matched) {
-                            data = await parse(before, step.index === next - 1 ? result.checkpointInput ?? data : data)
-                            if (data !== before) {
-                                index = step.index + 1
-                                replayChanged = true
-                                break
-                            }
-                            if (step.index === next - 1 && result.unchangedCbsFallback) compiledCbs = false
-                        } else data = before
-                    }
-                    // Speculative failures after a parse changed the input are discarded too.
-                    errors.push(...result.errors.filter((error) => !replayChanged
-                        || plan.entries.findIndex((candidate) => candidate.sourceIndex === error.sourceIndex) < index))
-                    if (!replayChanged) {
-                        data = result.data
-                        index = next
-                    }
+                    data = result.needsParse ? await parse(result.data, result.checkpointInput ?? data) : result.data
+                    errors.push(...result.errors)
+                    index = result.nextIndex!
                 }
                 return { data, errors }
             } finally {

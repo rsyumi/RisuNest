@@ -242,12 +242,13 @@ describe('toggle definition editor', () => {
         // An empty group shows nothing.
         expect(document.body.textContent).not.toContain('Empty group')
         await unmount(instance!)
-        await open('=Mode=group\np=Power\n=Mode=groupEnd\nq=Quiet')
+        await open('=Mode=group\np=Power\n=Mode=groupEnd\nq=Quiet\ns=Speed=select=Slow,Fast')
         await type(names()[1], 'Boost')
         await show(language.preview)
         expect(names()).toEqual([])
         const boost = previewSwitch('Boost')!
         expect(previewSwitch('Quiet')).not.toBeNull()
+        expect(document.querySelector('select')?.selectedOptions[0]?.textContent).toBe('Slow')
         props.onChange.mockClear()
         boost.click()
         await tick()

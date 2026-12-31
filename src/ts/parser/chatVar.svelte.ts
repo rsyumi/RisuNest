@@ -1,5 +1,5 @@
 import { get } from 'svelte/store'
-import { DBState, selectedCharID } from '../stores.svelte'
+import { DBState, selectedCharID, selIdState } from '../stores.svelte'
 import { parseKeyValue } from '../util'
 import { getCurrentChat } from '../storage/database.svelte'
 import type { Chat, Database } from '../storage/database.svelte'
@@ -59,7 +59,6 @@ export function setChatVar(key:string, value:string): boolean {
 }
 
 export function getGLChatVar(key:string): string {
-    console.log('getGLChatVar', key)
     const chat = getCurrentChat()
     return chat?.GLGlobalVariables?.[key]
 }
@@ -74,6 +73,8 @@ export function setGLChatVar(key:string, value:string) {
     }
 }
 
+const liveToggleDefinitions = $derived(currentToggleDefinitions(DBState.db, selIdState.selId))
+
 export function getGlobalChatVar(key: string, context?: Pick<matcherArg, 'db' | 'selectedCharID' | 'modules' | 'globalChatVariables'>): string {
     noteUntrackedVariableRead()
     const snapshot = context?.globalChatVariables
@@ -84,6 +85,10 @@ export function getGlobalChatVar(key: string, context?: Pick<matcherArg, 'db' | 
     const value = (snapshot ?? DBState.db.globalChatVariables)[key]
     if (value != null) return value
     if (!key.startsWith('toggle_')) return 'null'
+    if (!snapshot && !context?.modules && (!context?.db || context.db === DBState.db)
+        && (context?.selectedCharID === undefined || context.selectedCharID === selIdState.selId)) {
+        return defaultToggleValue(key, liveToggleDefinitions)
+    }
     const definitions = currentToggleDefinitions(
         context?.db,
         context?.selectedCharID ?? (snapshot ? 0 : undefined),

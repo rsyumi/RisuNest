@@ -11,8 +11,8 @@
         /** Grouped toggle definitions, as `groupSidebarToggles` returns them. */
         items: sidebarToggle[]
         reverse?: boolean
-        /** The value of a `toggle_` variable, '' when it has none. */
-        value: (name: string) => string
+        /** An unset variable displays the row's fallback without saving it. */
+        value: (name: string, fallback?: string) => string
         onEdit: (name: string, value: string) => void
         /** Whether a `toggle_` variable cannot be edited now. */
         blocked?: (name: string) => boolean
@@ -80,7 +80,7 @@
                 <span class="min-w-0 break-words">{@render getToggleDisplayName(toggle)}</span>
                 <SelectInput
                     className="w-32 shrink-0"
-                    value={value(`toggle_${toggle.key}`)}
+                    value={value(`toggle_${toggle.key}`, '0')}
                     onchange={(e) => {
                         onEdit(`toggle_${toggle.key}`, e.currentTarget.value)
                     }}
